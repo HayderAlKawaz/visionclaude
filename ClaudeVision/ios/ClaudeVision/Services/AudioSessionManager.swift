@@ -4,11 +4,15 @@ import AVFoundation
 class AudioSessionManager {
     static let shared = AudioSessionManager()
 
+    /// Whether to talk through the glasses. Otherwise the iPhone's own mic and speaker are used, even
+    /// while the glasses are connected: they may be in their case, where they hear nothing.
+    var usesGlasses = false
+
     private init() {
         setupNotifications()
     }
 
-    /// Configure for voice chat with Bluetooth mic support (Meta Ray-Ban glasses)
+    /// Configure for voice chat, through the glasses or the iPhone
     func configureForVoiceChat() throws {
         let session = AVAudioSession.sharedInstance()
 
@@ -19,16 +23,21 @@ class AudioSessionManager {
         try session.setCategory(
             .playAndRecord,
             mode: .voiceChat,
-            options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP]
+            options: usesGlasses ? [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP] : [.defaultToSpeaker]
         )
         try session.setActive(true)
 
-        // If Ray-Ban glasses are connected via Bluetooth, prefer their mic
-        routeToBluetoothMicIfAvailable()
+        if usesGlasses {
+            routeToBluetoothMicIfAvailable()
+        } else {
+            // Undo an earlier choice of the glasses' mic.
+            try? session.setPreferredInput(session.availableInputs?.first { $0.portType == .builtInMic })
+        }
     }
 
     /// Route audio input to Bluetooth mic (glasses) if available
     func routeToBluetoothMicIfAvailable() {
+        guard usesGlasses else { return }
         let session = AVAudioSession.sharedInstance()
         guard let availableInputs = session.availableInputs else {
             print("[Audio] No available inputs found")

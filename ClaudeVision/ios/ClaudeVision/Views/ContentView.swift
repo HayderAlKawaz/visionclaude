@@ -1,5 +1,8 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
+import ARKit
+import SceneKit
 
 // MARK: - Anthropic Accent Color
 
@@ -13,6 +16,9 @@ struct ContentView: View {
     @StateObject private var viewModel = SessionViewModel()
     @State private var showSettings = false
     @State private var textInput = ""
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var confirmFinish = false
+    @State private var showMeasure = false
     @State private var hasRequestedPermissions = false
     @State private var isTextFieldFocused = false
     @State private var showQuickActions = false
@@ -106,6 +112,20 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
+                // -- Car Inspection --
+                if viewModel.isInspectingCar {
+                    inspectionBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                }
+
+                // -- Attached Photo --
+                if let photo = viewModel.attachedPhoto {
+                    attachedPhotoBanner(photo)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                }
+
                 // -- Text Input --
                 textInputBar
                     .padding(.horizontal, 16)
@@ -129,6 +149,19 @@ struct ContentView: View {
                 onConnectGlasses: { Task { await viewModel.connectGlasses() } }
             )
         }
+        .fullScreenCover(isPresented: $showMeasure, onDismiss: { viewModel.endMeasuring() }) {
+            MeasureView { photo, measurement in
+                viewModel.attach(photo, measurement: measurement)
+            }
+        }
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            pickedPhoto = nil
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                viewModel.attachPhoto(data)
+            }
+        }
         .onTapGesture {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
@@ -145,10 +178,10 @@ struct ContentView: View {
         .task {
             guard !hasRequestedPermissions else { return }
             hasRequestedPermissions = true
-            let authorized = await viewModel.speechManager.requestAuthorization()
-            if authorized {
-                await viewModel.connect()
-            }
+            // Connect even if the mic isn't allowed: typing and photos still work.
+            _ = await viewModel.speechManager.requestAuthorization()
+            await viewModel.speechManager.requestMicrophone()
+            await viewModel.connect()
         }
     }
 
@@ -157,7 +190,7 @@ struct ContentView: View {
     @ViewBuilder
     private var cameraLayer: some View {
         if viewModel.activeFrameSource == .iPhone {
-            CameraPreviewView(session: viewModel.cameraManager.captureSession)
+            CameraPreviewView(camera: viewModel.cameraManager)
         } else {
             ZStack {
                 RayBanVideoView(rayBanManager: viewModel.rayBanManager)
@@ -464,10 +497,149 @@ struct ContentView: View {
         .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    // MARK: - Car Inspection
+
+    private var inspectionBar: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let step = viewModel.currentInspectionStep {
+                        Text("Step \(viewModel.inspectionStep + 1) of \(InspectionStep.all.count)")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                        Text(step.title)
+                            .font(.title3.weight(.bold))
+                        Text(step.hint)
+                            .font(.subheadline)
+                    } else {
+                        Text("All areas done")
+                            .font(.title3.weight(.bold))
+                        Text("Add any damage close-ups, then tap Finish.")
+                            .font(.subheadline)
+                    }
+                }
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: 8)
+
+                Menu {
+                    ForEach(InspectionStep.all.indices, id: \.self) { index in
+                        Button("\(index + 1). \(InspectionStep.all[index].title)") {
+                            viewModel.inspectionStep = index
+                        }
+                    }
+                } label: {
+                    Image(systemName: "list.number")
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Go to another step")
+            }
+
+            if viewModel.activeFrameSource == .iPhone {
+                InspectionCameraControls(camera: viewModel.cameraManager, isAutoOn: $viewModel.isAutoPhotoOn)
+            }
+
+            HStack(spacing: 8) {
+                if viewModel.currentInspectionStep != nil {
+                    inspectionButton("Photo", icon: "camera.fill") { viewModel.takeInspectionPhoto() }
+                    inspectionButton("Skip", icon: "forward.fill") { viewModel.inspectionStep += 1 }
+                }
+                inspectionButton("Damage", icon: "exclamationmark.triangle.fill") { viewModel.takeDamagePhoto() }
+                inspectionButton("Finish", icon: "checkmark.circle.fill") { confirmFinish = true }
+            }
+            .disabled(viewModel.isTakingPhoto)
+            .opacity(viewModel.isTakingPhoto ? 0.5 : 1)
+        }
+        .padding(12)
+        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onChange(of: confirmFinish || showSettings) { _, isCovered in viewModel.isAutoPhotoPaused = isCovered }
+        .confirmationDialog("Finish this inspection?", isPresented: $confirmFinish, titleVisibility: .visible) {
+            Button("Finish and make the claim package") { viewModel.finishInspection() }
+            Button("Keep going", role: .cancel) {}
+        }
+    }
+
+    private func inspectionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            triggerHaptic(.medium)
+            action()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(VisionMode.carInspection.swiftColor.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Attached Photo
+
+    private func attachedPhotoBanner(_ photo: UIImage) -> some View {
+        HStack(spacing: 10) {
+            Image(uiImage: photo)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text(viewModel.attachedMeasurement.map { "Measured \($0). Ask your question." } ?? "Photo ready. Ask your question.")
+                .font(.caption)
+                .foregroundStyle(.white)
+
+            Spacer()
+
+            Button {
+                viewModel.removeAttachedPhoto()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 22, height: 22)
+                    .background(.white.opacity(0.2), in: Circle())
+            }
+            .accessibilityLabel("Remove photo")
+        }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     // MARK: - Text Input Bar
 
     private var textInputBar: some View {
         HStack(spacing: 10) {
+            PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                Image(systemName: "photo")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("Choose a photo to ask about")
+
+            if ARWorldTrackingConfiguration.isSupported {
+                Button {
+                    viewModel.beginMeasuring()
+                    showMeasure = true
+                } label: {
+                    Image(systemName: "ruler")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("Measure with the iPhone camera")
+            }
+
             HStack(spacing: 8) {
                 TextField("Message...", text: $textInput, axis: .vertical)
                     .lineLimit(1...4)
@@ -650,26 +822,110 @@ struct ContentView: View {
 
 // MARK: - Camera Preview (iPhone AVCaptureSession)
 
+/// Zoom and light for close-ups. Tapping the picture focuses.
+private struct InspectionCameraControls: View {
+    @ObservedObject var camera: CameraManager
+    @Binding var isAutoOn: Bool
+
+    private var advice: String? {
+        switch camera.shotAdvice {
+        case .moveToNext: "Move to the area above. The photo is automatic."
+        case .holdStill: "Hold still"
+        case .findText: "Move closer until the letters are easy to read"
+        case .glare: "Glare. Move a little to one side."
+        case .dark: "Too dark. Turn on the light or move."
+        case .take: "Got it"
+        case nil: nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let advice {
+                Label(advice, systemImage: camera.shotAdvice == .take ? "checkmark.circle.fill" : "camera.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.yellow)
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            control(isOn: isAutoOn) { isAutoOn.toggle() } label: { Text("Auto") }
+                .accessibilityLabel("Automatic photos")
+            ForEach([1, 2, 4], id: \.self) { zoom in
+                control(isOn: camera.zoom == CGFloat(zoom)) { camera.setZoom(CGFloat(zoom)) } label: {
+                    Text("\(zoom)x")
+                }
+                .accessibilityLabel("Zoom \(zoom) times")
+            }
+            control(isOn: camera.isLightOn) { camera.toggleLight() } label: {
+                Image(systemName: camera.isLightOn ? "flashlight.on.fill" : "flashlight.off.fill")
+            }
+            .accessibilityLabel("Light")
+        }
+    }
+
+    private func control<Content: View>(isOn: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Content) -> some View {
+        Button(action: action) {
+            label()
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(isOn ? .black : .white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(isOn ? Color.yellow : Color.white.opacity(0.2), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 struct CameraPreviewView: UIViewRepresentable {
-    let session: AVCaptureSession
+    let camera: CameraManager
 
     func makeUIView(context: Context) -> PreviewContainerView {
         let view = PreviewContainerView()
-        view.previewLayer.session = session
+        view.previewLayer.session = camera.captureSession
         view.previewLayer.videoGravity = .resizeAspectFill
+        view.camera = camera
         return view
     }
 
     func updateUIView(_ uiView: PreviewContainerView, context: Context) {
-        uiView.previewLayer.session = session
+        uiView.previewLayer.session = camera.captureSession
     }
 
     class PreviewContainerView: UIView {
         let previewLayer = AVCaptureVideoPreviewLayer()
+        weak var camera: CameraManager?
+        private var zoomBeforePinch: CGFloat = 1
 
         override init(frame: CGRect) {
             super.init(frame: frame)
             layer.addSublayer(previewLayer)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.cancelsTouchesInView = false
+            addGestureRecognizer(tap)
+            addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
+        }
+
+        @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
+            if pinch.state == .began { zoomBeforePinch = camera?.zoom ?? 1 }
+            camera?.setZoom(zoomBeforePinch * pinch.scale)
+        }
+
+        @objc private func tapped(_ tap: UITapGestureRecognizer) {
+            let point = tap.location(in: self)
+            camera?.focus(at: previewLayer.captureDevicePointConverted(fromLayerPoint: point))
+
+            // Show where it focused.
+            let mark = UIView(frame: CGRect(x: point.x - 36, y: point.y - 36, width: 72, height: 72))
+            mark.layer.borderColor = UIColor.systemYellow.cgColor
+            mark.layer.borderWidth = 2
+            mark.layer.cornerRadius = 8
+            mark.isUserInteractionEnabled = false
+            addSubview(mark)
+            UIView.animate(withDuration: 0.3, delay: 0.7, animations: { mark.alpha = 0 }) { _ in mark.removeFromSuperview() }
         }
 
         required init?(coder: NSCoder) {
@@ -744,5 +1000,166 @@ struct RayBanVideoView: UIViewRepresentable {
             displayLink = nil
             super.removeFromSuperview()
         }
+    }
+}
+
+// MARK: - Measure Tool
+
+/// Measures between two tapped points with the iPhone camera. The glasses can't do this: they send
+/// video without depth.
+struct MeasureView: View {
+    let onUse: (UIImage, String) -> Void
+
+    @StateObject private var measurer = Measurer()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            MeasureCameraView(measurer: measurer)
+                .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                HStack {
+                    Button("Close") { dismiss() }
+                    Spacer()
+                    Button("Clear") { measurer.clear() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.black.opacity(0.6))
+
+                Text(measurer.message)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+
+                Spacer()
+
+                if let measurement = measurer.measurement {
+                    Button("Ask Claude about this") {
+                        onUse(measurer.sceneView.snapshot(), measurement)
+                        dismiss()
+                    }
+                    .font(.headline)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.anthropicOrange)
+                    .controlSize(.large)
+                }
+            }
+            .padding()
+        }
+        .onAppear { measurer.start() }
+        .onDisappear { measurer.stop() }
+    }
+}
+
+private struct MeasureCameraView: UIViewRepresentable {
+    let measurer: Measurer
+
+    func makeUIView(context: Context) -> ARSCNView { measurer.sceneView }
+    func updateUIView(_ uiView: ARSCNView, context: Context) {}
+}
+
+@MainActor
+final class Measurer: NSObject, ObservableObject {
+    private static let startMessage = "Move the phone slowly over the surface, then tap one end."
+
+    let sceneView = ARSCNView(frame: .zero)
+    @Published private(set) var measurement: String?
+    @Published private(set) var message = Measurer.startMessage
+
+    private var points: [SCNVector3] = []
+    private var nodes: [SCNNode] = []
+
+    override init() {
+        super.init()
+        sceneView.automaticallyUpdatesLighting = true
+        sceneView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap(_:))))
+    }
+
+    func start() {
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.planeDetection = [.horizontal, .vertical]
+        // Phones with LiDAR measure curved surfaces, such as car panels, far better.
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            configuration.sceneReconstruction = .mesh
+        }
+        sceneView.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    func stop() {
+        sceneView.session.pause()
+    }
+
+    func clear() {
+        nodes.forEach { $0.removeFromParentNode() }
+        nodes = []
+        points = []
+        measurement = nil
+        message = Self.startMessage
+    }
+
+    @objc private func didTap(_ gesture: UITapGestureRecognizer) {
+        if points.count == 2 { clear() }
+
+        let location = gesture.location(in: sceneView)
+        guard let query = sceneView.raycastQuery(from: location, allowing: .estimatedPlane, alignment: .any),
+              let hit = sceneView.session.raycast(query).first else {
+            message = "Can't find the surface there. Move closer, or move the phone slowly, and tap again."
+            return
+        }
+
+        let position = hit.worldTransform.columns.3
+        let point = SCNVector3(position.x, position.y, position.z)
+        points.append(point)
+        addDot(at: point)
+
+        guard points.count == 2 else {
+            message = "Now tap the other end."
+            return
+        }
+        addLine(from: points[0], to: points[1])
+        let text = Self.describe(meters: Self.distance(points[0], points[1]))
+        measurement = text
+        message = "About \(text)"
+    }
+
+    private func addDot(at point: SCNVector3) {
+        let sphere = SCNSphere(radius: 0.003)
+        sphere.firstMaterial = Self.material()
+        let node = SCNNode(geometry: sphere)
+        node.position = point
+        add(node)
+    }
+
+    private func addLine(from start: SCNVector3, to end: SCNVector3) {
+        let source = SCNGeometrySource(vertices: [start, end])
+        let element = SCNGeometryElement(indices: [Int32(0), Int32(1)], primitiveType: .line)
+        let line = SCNGeometry(sources: [source], elements: [element])
+        line.firstMaterial = Self.material()
+        add(SCNNode(geometry: line))
+    }
+
+    private func add(_ node: SCNNode) {
+        sceneView.scene.rootNode.addChildNode(node)
+        nodes.append(node)
+    }
+
+    private static func material() -> SCNMaterial {
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor(Color.anthropicOrange)
+        material.lightingModel = .constant
+        material.readsFromDepthBuffer = false
+        return material
+    }
+
+    private static func distance(_ a: SCNVector3, _ b: SCNVector3) -> Double {
+        let dx = Double(a.x - b.x), dy = Double(a.y - b.y), dz = Double(a.z - b.z)
+        return (dx * dx + dy * dy + dz * dz).squareRoot()
+    }
+
+    static func describe(meters: Double) -> String {
+        String(format: "%.1f inches (%.1f cm)", meters / 0.0254, meters * 100)
     }
 }

@@ -453,6 +453,17 @@ struct SettingsView: View {
 
     private var voiceSection: some View {
         Section {
+            Picker(selection: $config.speechLanguage) {
+                ForEach(SpeechLanguage.allCases) { language in
+                    Text(language.displayName).tag(language)
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("globe", color: .green)
+                    Text("Language")
+                }
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
                     settingIcon("waveform", color: .green)
@@ -482,7 +493,7 @@ struct SettingsView: View {
                 .textCase(nil)
                 .font(.subheadline.weight(.semibold))
         } footer: {
-            Text("Controls how long VisionClaude waits after you stop speaking before sending your message. Lower values feel snappier.")
+            Text("Language is what VisionClaude listens for and what Claude replies in. Pause Threshold controls how long VisionClaude waits after you stop speaking before sending your message. Lower values feel snappier.")
         }
     }
 
@@ -820,7 +831,7 @@ struct RayBanInstructionsView: View {
                     Divider()
 
                     sectionHeader("Step 2: Enable Developer Mode", icon: "wrench.and.screwdriver")
-                    stepView(5, "In the Meta AI app, go to:\nSettings → Your glasses → Developer Mode")
+                    stepView(5, "Verify your identity and connect your Meta AI account at wearables.developer.meta.com. Then in the Meta AI app, go to Settings → App Info and tap the version number five times")
                     stepView(6, "Toggle Developer Mode ON")
                     stepView(7, "Restart your glasses:\n• Hold the button for 15 seconds to power off\n• Press the button to power back on")
 
@@ -837,11 +848,11 @@ struct RayBanInstructionsView: View {
 
                     sectionHeader("Troubleshooting", icon: "questionmark.circle")
                     bulletPoint("No device found: Make sure glasses are powered on with hinges open")
-                    bulletPoint("Stream won't start: Check Developer Mode is ON in Meta AI app")
+                    bulletPoint("Stream won't start: Check Developer Mode is ON in Meta AI app (firmware updates turn it off)")
                     bulletPoint("Glasses need update: Open Meta AI app and follow update prompts")
                     bulletPoint("Connection lost: Close and reopen VisionClaude, or restart glasses")
                     linkButton("DAT Developer Docs", url: "https://wearables.developer.meta.com/docs/develop/")
-                    linkButton("Community Forum", url: "https://github.com/facebook/meta-wearables-dat-ios/discussions")
+                    linkButton("Community Forum", url: "https://github.com/meta/meta-wearables-dat-ios/discussions")
 
                     Spacer(minLength: 40)
                 }

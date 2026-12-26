@@ -25,6 +25,7 @@ import { readFileSync, writeFileSync, mkdirSync, statSync, copyFileSync, existsS
 import { homedir, networkInterfaces } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
+import { Inspections, INSPECTION_INSTRUCTIONS, INSPECTION_TOOLS } from './inspection'
 
 // ── Config ──────────────────────────────────────────────────────────────────
 const PORT = Number(process.env.VISIONCLAUDE_PORT ?? 18790)
@@ -44,6 +45,13 @@ try {
 let ELEVENLABS_KEY = process.env.ELEVENLABS_API_KEY ?? ''
 const ELEVENLABS_VOICE = process.env.ELEVENLABS_VOICE_ID ?? 'XB0fDUnXU5powFXDhCwa' // Charlotte
 const ELEVENLABS_MODEL = 'eleven_flash_v2_5'
+
+const inspections = new Inspections({
+  root: join(homedir(), 'Downloads'),
+  inbox: INBOX_DIR,
+  state: STATE_DIR,
+  cloud: join(homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'VisionClaude'),
+})
 
 // ── Auth ──────────────────────────────────────────────────────────────────
 // Generate a random token on first run, save it, reuse on restarts
@@ -157,14 +165,28 @@ const mcp = new Server(
       'If the tag has a file_path attribute, Read that file — it is an image from the phone camera or glasses.',
       '',
       'IMPORTANT VISION INSTRUCTIONS:',
-      '- When an image is attached, ALWAYS describe what you see with high specificity.',
+      '- When an image is attached, use it to answer what was asked. Describe the scene only when asked to.',
       '- Read all visible text exactly (signs, screens, labels, brands, prices).',
       '- Use proper nouns: "silver MacBook Pro" not "a laptop", "iPhone 15 Pro" not "a phone".',
       '- Note spatial relationships: "to the left of", "behind the", "on top of".',
       '- Be conversational — the user is wearing glasses or holding a phone, speak naturally.',
       '',
       'Reply ONLY through the reply tool — your transcript output never reaches the iOS app.',
-      'Keep replies concise (1-3 sentences) for voice responses unless asked for detail.',
+      '',
+      'This is a live spoken conversation, so talk like one:',
+      '- Give the answer first, in one or two short sentences. Go longer only when asked for detail.',
+      '- Ask one short question when the answer would change what you say.',
+      '- The user can talk over you. Your last reply may have been cut off: do not finish or repeat it unless asked.',
+      '- If a newer message arrives before you have replied, it corrects or adds to the earlier one. Send one reply that covers both.',
+      '',
+      'Replies are read aloud by a speech engine, so write them to be heard:',
+      '- Plain sentences only: no markdown, lists, emoji, symbols, brackets or line breaks.',
+      '- In Arabic, use short sentences in simple Modern Standard Arabic, with Arabic commas and full stops.',
+      '- In Arabic, write numbers as words and foreign names in Arabic letters, unless asked for exact text.',
+      '- In Arabic, add diacritics only where a word could be misread.',
+      '',
+      ...INSPECTION_INSTRUCTIONS,
+      '',
       `The iOS app connects via WebSocket at ws://localhost:${PORT}/ws.`,
     ].join('\n'),
   },
@@ -198,8 +220,11 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['message_id', 'text'],
       },
     },
+    ...INSPECTION_TOOLS,
   ],
 }))
+
+const textResult = (text: string) => ({ content: [{ type: 'text', text }] })
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
@@ -223,6 +248,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         const audioUrl = await audioPromise
         broadcast({ type: 'reply', id, text, audio_url: audioUrl })
+        saveSpeech('Claude', text)
         logActivity({ ts: new Date().toISOString(), direction: 'out', source: 'claude', text: text.slice(0, 100) })
         log(`→ reply: ${text.slice(0, 80)}${text.length > 80 ? '...' : ''}`)
 
@@ -232,6 +258,30 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       case 'edit_message': {
         broadcast({ type: 'reply', id: args.message_id as string, text: args.text as string })
         return { content: [{ type: 'text', text: 'ok' }] }
+      }
+
+      case 'start_inspection': return textResult(await inspections.start(args))
+      case 'record_details': return textResult(inspections.recordDetails(args))
+      case 'retake_photo': {
+        const area = inspections.retake(args)
+        broadcast({ type: 'status', status: `retake:${area}` })
+        return textResult(`The app is back at "${area}".`)
+      }
+      case 'zoom_photo': return textResult(await inspections.zoom(args))
+      case 'conversation_notes': return textResult(inspections.setConversation(args))
+      case 'stay_quiet':
+        // Without this the app would keep showing that Claude is thinking.
+        broadcast({ type: 'status', status: 'listening' })
+        return textResult('ok')
+      case 'add_damage': return textResult(inspections.addDamage(args))
+      case 'remove_damage': return textResult(inspections.removeDamage(args))
+      case 'inspection_history': return textResult(inspections.history(args))
+      case 'set_shop_rates': return textResult(inspections.setRates(args))
+      case 'finish_inspection': {
+        const result = await inspections.finish(args)
+        const folder = inspections.lastFolder
+        if (process.platform === 'darwin' && folder) Bun.spawn(['open', folder, join(folder, 'Claim report.pdf')])
+        return textResult(result)
       }
 
       default:
@@ -248,13 +298,44 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 // Connect MCP over stdio
 await mcp.connect(new StdioServerTransport())
 
+// Exit with the Claude Code session that started us. The SDK transport ignores stdin closing, so
+// the HTTP server would otherwise live on, hold the port, and take the phone's messages while the
+// next session's server fails to start.
+function shutdown() {
+  log('Claude Code session ended, shutting down')
+  process.exit(0)
+}
+process.stdin.on('end', shutdown)
+process.stdin.on('close', shutdown)
+process.on('SIGHUP', shutdown)
+
 // ── Deliver messages from iOS to Claude ─────────────────────────────────────
+function saveSpeech(who: 'Heard' | 'Claude', text: string) {
+  try {
+    inspections.logSpeech(who, text)
+  } catch (err) {
+    log(`couldn't save the conversation: ${err}`)
+  }
+}
+
 function deliver(
   id: string,
   text: string,
   source: 'iphone' | 'rayban',
   image?: { path: string; name: string }
 ): void {
+  // The app puts its mode instructions before what the user said.
+  const said = text.split(/\r?\n\r?\nUser: /).pop() ?? text // uploads can turn \n into \r\n
+  const button = said.match(/^(Inspection|Damage) photo: ([^.]+)\./)
+  if (!button) saveSpeech('Heard', said)
+  // Speech carries a camera frame too, so only photos taken on purpose go in the folder by themselves.
+  if (image && button) {
+    try {
+      inspections.receive(image.path, button[1] === 'Inspection' ? button[2] : undefined)
+    } catch (err) {
+      log(`couldn't save photo to the inspection: ${err}`)
+    }
+  }
   void mcp.notification({
     method: 'notifications/claude/channel',
     params: {
