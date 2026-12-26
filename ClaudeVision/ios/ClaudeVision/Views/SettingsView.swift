@@ -820,7 +820,7 @@ struct RayBanInstructionsView: View {
                     Divider()
 
                     sectionHeader("Step 2: Enable Developer Mode", icon: "wrench.and.screwdriver")
-                    stepView(5, "In the Meta AI app, go to:\nSettings → Your glasses → Developer Mode")
+                    stepView(5, "Verify your identity and connect your Meta AI account at wearables.developer.meta.com. Then in the Meta AI app, go to Settings → App Info and tap the version number five times")
                     stepView(6, "Toggle Developer Mode ON")
                     stepView(7, "Restart your glasses:\n• Hold the button for 15 seconds to power off\n• Press the button to power back on")
 

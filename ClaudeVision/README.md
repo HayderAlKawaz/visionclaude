@@ -229,9 +229,9 @@ Restart the gateway after changes: `lsof -ti:18790 | xargs kill -9 && npm start`
 ## Meta Ray-Ban Glasses
 
 1. Install **Meta AI** app → pair glasses via Bluetooth
-2. **Developer Mode**: Meta AI → Settings → your glasses → Developer Mode → ON (firmware updates turn it off again)
+2. **Developer Mode**: verify your identity and connect your Meta AI account in the [Wearables Developer Center](https://wearables.developer.meta.com/docs/develop/verification/) (required since December 9, 2026). Then in Meta AI → Settings → App Info, tap the version number five times and turn on Developer Mode. Firmware updates turn it off again.
 3. Restart glasses (hold button 15s to power off, press to power on)
-4. Leave `META_APP_ID` and `CLIENT_TOKEN` empty in `ClaudeVision/ios/project.yml`; Developer Mode needs no Meta app registration. To share builds through a release channel, register at the [Wearables Developer Center](https://wearables.developer.meta.com/) and set both.
+4. Leave `META_APP_ID` and `CLIENT_TOKEN` empty in `ClaudeVision/ios/project.yml`; Developer Mode needs a verified account but no app ID. To share builds through a release channel, register at the [Wearables Developer Center](https://wearables.developer.meta.com/) and set both.
 5. In VisionClaude: Settings → **Connect Glasses via Meta AI** → Approve
 6. Switch camera source to **Meta Ray-Ban**
 
