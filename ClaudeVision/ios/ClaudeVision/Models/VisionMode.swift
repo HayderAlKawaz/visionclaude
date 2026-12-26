@@ -1,5 +1,40 @@
 import SwiftUI
 
+/// One photo in the guided walk around a car. The channel server's AREAS has the same names.
+struct InspectionStep: Equatable {
+    let area: String
+    let hint: String
+
+    var title: String { area.prefix(1).uppercased() + area.dropFirst() }
+
+    static let all: [InspectionStep] = [
+        InspectionStep(area: "license plate", hint: "Fill the screen with the license plate."),
+        InspectionStep(area: "front", hint: "Stand back and show the whole front and bumper."),
+        InspectionStep(area: "hood", hint: "Show the whole hood from the front corner."),
+        InspectionStep(area: "windshield", hint: "Show the whole windshield. Look for chips and cracks."),
+        InspectionStep(area: "driver front fender", hint: "Show the panel above the driver's front wheel."),
+        InspectionStep(area: "driver front wheel", hint: "Show the rim and the tire."),
+        InspectionStep(area: "driver front door", hint: "Show the whole door and its mirror."),
+        InspectionStep(area: "driver rear door", hint: "Show the whole door."),
+        InspectionStep(area: "driver rear quarter panel", hint: "Show the panel above the driver's rear wheel."),
+        InspectionStep(area: "driver rear wheel", hint: "Show the rim and the tire."),
+        InspectionStep(area: "rear", hint: "Stand back and show the whole back and bumper."),
+        InspectionStep(area: "trunk lid", hint: "Show the trunk or liftgate, closed."),
+        InspectionStep(area: "passenger rear quarter panel", hint: "Show the panel above the passenger's rear wheel."),
+        InspectionStep(area: "passenger rear wheel", hint: "Show the rim and the tire."),
+        InspectionStep(area: "passenger rear door", hint: "Show the whole door."),
+        InspectionStep(area: "passenger front door", hint: "Show the whole door and its mirror."),
+        InspectionStep(area: "passenger front fender", hint: "Show the panel above the passenger's front wheel."),
+        InspectionStep(area: "passenger front wheel", hint: "Show the rim and the tire."),
+        InspectionStep(area: "roof", hint: "Hold the phone up high to show the roof."),
+        InspectionStep(area: "VIN", hint: "Look low on the windshield, or on the driver's door frame."),
+        InspectionStep(area: "dashboard", hint: "Engine on. Show the mileage, fuel and warning lights."),
+        InspectionStep(area: "front seats", hint: "Show both front seats and the floor."),
+        InspectionStep(area: "back seats", hint: "Show the back seats and the floor."),
+        InspectionStep(area: "cargo area", hint: "Open the trunk and show the inside."),
+    ]
+}
+
 struct VisionMode: Identifiable, Codable, Equatable {
     let id: String
     let name: String
@@ -42,7 +77,7 @@ struct VisionMode: Identifiable, Codable, Equatable {
         name: "Car Inspection",
         icon: "car.fill",
         color: "#10B981",
-        systemPrompt: "You are helping inspect a rental car for damage. For each finding, give the panel and side, the type of damage (scratch, dent, scuff, crack, chip, missing part), the approximate size and how serious it looks. Report only what is clearly visible. If it could be a reflection, dirt or shadow, say so and ask for a closer or different angle. Never guess an exact size: use a measurement if one is given, or compare with an object of known size, such as a US license plate, twelve by six inches, and say it is an estimate. Don't say who caused the damage or when, and don't give a repair price as final. Keep track of findings during the conversation. When asked for a summary, list them all by panel, then name the areas not yet checked.",
+        systemPrompt: "You are helping inspect a rental car for damage. Follow the car inspection steps: open a folder by license plate, save the photo of each area, save each damage with its photo and an approximate cost, then finish the report. If a size is given from the measuring tool, use it. Otherwise judge it against something of known size, such as a US license plate, twelve by six inches, and call it an estimate.",
         quickActions: ["What damage do you see?", "Is this a scratch or dirt?", "What should I check next?", "Summarize the damage"],
         isBuiltIn: true
     )

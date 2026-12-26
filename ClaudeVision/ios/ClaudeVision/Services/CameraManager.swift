@@ -113,6 +113,10 @@ class CameraManager: NSObject, ObservableObject, FrameSource {
 
             if captureSession.canAddOutput(videoOutput) {
                 captureSession.addOutput(videoOutput)
+                // Frames otherwise arrive sideways when the phone is held upright.
+                if let connection = videoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
+                    connection.videoRotationAngle = 90
+                }
             }
 
             // Metadata output for QR/barcode detection

@@ -142,7 +142,16 @@ class SessionViewModel: ObservableObject {
         bridge.onStatus = { [weak self] status in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if status == "connected" {
+                if status == "listening" {
+                    // Claude has nothing to say, so stop waiting for a reply.
+                    self.isProcessing = false
+                    guard self.state == .thinking else { return }
+                    if self.speechManager.isUserTalking {
+                        self.state = .listening
+                    } else {
+                        self.startListening()
+                    }
+                } else if status == "connected" {
                     self.state = .idle
                     self.errorMessage = nil
                     try? AudioSessionManager.shared.configureForVoiceChat()
@@ -468,10 +477,15 @@ class SessionViewModel: ObservableObject {
         } else {
             switch activeFrameSource {
             case .iPhone:
-                image = cameraManager.consumeFrame()
+                // Inspection photos are kept as a record, so send them in better quality.
+                image = isInspectingCar
+                    ? cameraManager.latestImage?.jpegData(compressionQuality: 0.9)
+                    : cameraManager.consumeFrame()
                 source = "iphone"
             case .rayBan:
-                image = rayBanManager.consumeFrame()
+                image = isInspectingCar
+                    ? rayBanManager.latestImage?.jpegData(compressionQuality: 0.9)
+                    : rayBanManager.consumeFrame()
                 source = "rayban"
             }
         }
@@ -512,6 +526,49 @@ class SessionViewModel: ObservableObject {
             }
             isProcessing = false
         }
+    }
+
+    var isInspectingCar: Bool { modeManager.activeMode == .carInspection }
+
+    // MARK: - Car Inspection
+
+    /// The next photo to take. Past the last step, the walk around the car is done.
+    @Published var inspectionStep = 0
+
+    var currentInspectionStep: InspectionStep? {
+        InspectionStep.all.indices.contains(inspectionStep) ? InspectionStep.all[inspectionStep] : nil
+    }
+
+    private var hasPhotoToSend: Bool {
+        if attachedPhoto != nil { return true }
+        return activeFrameSource == .iPhone ? cameraManager.latestImage != nil : rayBanManager.latestImage != nil
+    }
+
+    /// The server reads these messages, so keep their wording the same as in server.ts.
+    func takeInspectionPhoto() {
+        guard let step = currentInspectionStep, checkReadyForPhoto() else { return }
+        inspectionStep += 1
+        Task { await sendText("Inspection photo: \(step.area).") }
+    }
+
+    func takeDamagePhoto() {
+        guard checkReadyForPhoto() else { return }
+        // The step moves on after its photo, so damage is usually on the one just taken.
+        let area = InspectionStep.all[min(max(inspectionStep - 1, 0), InspectionStep.all.count - 1)].area
+        Task { await sendText("Damage photo: near the \(area). Record it with an approximate cost.") }
+    }
+
+    func finishInspection() {
+        inspectionStep = 0
+        Task { await sendText("Finish the inspection and make the claim package.") }
+    }
+
+    private func checkReadyForPhoto() -> Bool {
+        guard isConnected, hasPhotoToSend else {
+            errorMessage = isConnected ? "No picture from the camera yet. Wait a moment and try again." : "Not connected to the Mac."
+            return false
+        }
+        return true
     }
 
     // MARK: - Attached Photo

@@ -17,6 +17,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var textInput = ""
     @State private var pickedPhoto: PhotosPickerItem?
+    @State private var confirmFinish = false
     @State private var showMeasure = false
     @State private var hasRequestedPermissions = false
     @State private var isTextFieldFocused = false
@@ -109,6 +110,13 @@ struct ContentView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 6)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                // -- Car Inspection --
+                if viewModel.isInspectingCar {
+                    inspectionBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
                 }
 
                 // -- Attached Photo --
@@ -487,6 +495,84 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - Car Inspection
+
+    private var inspectionBar: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let step = viewModel.currentInspectionStep {
+                        Text("Step \(viewModel.inspectionStep + 1) of \(InspectionStep.all.count)")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.75))
+                        Text(step.title)
+                            .font(.title3.weight(.bold))
+                        Text(step.hint)
+                            .font(.subheadline)
+                    } else {
+                        Text("All areas done")
+                            .font(.title3.weight(.bold))
+                        Text("Add any damage close-ups, then tap Finish.")
+                            .font(.subheadline)
+                    }
+                }
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: 8)
+
+                Menu {
+                    ForEach(InspectionStep.all.indices, id: \.self) { index in
+                        Button("\(index + 1). \(InspectionStep.all[index].title)") {
+                            viewModel.inspectionStep = index
+                        }
+                    }
+                } label: {
+                    Image(systemName: "list.number")
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Go to another step")
+            }
+
+            HStack(spacing: 8) {
+                if viewModel.currentInspectionStep != nil {
+                    inspectionButton("Photo", icon: "camera.fill") { viewModel.takeInspectionPhoto() }
+                    inspectionButton("Skip", icon: "forward.fill") { viewModel.inspectionStep += 1 }
+                }
+                inspectionButton("Damage", icon: "exclamationmark.triangle.fill") { viewModel.takeDamagePhoto() }
+                inspectionButton("Finish", icon: "checkmark.circle.fill") { confirmFinish = true }
+            }
+        }
+        .padding(12)
+        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .confirmationDialog("Finish this inspection?", isPresented: $confirmFinish, titleVisibility: .visible) {
+            Button("Finish and make the claim package") { viewModel.finishInspection() }
+            Button("Keep going", role: .cancel) {}
+        }
+    }
+
+    private func inspectionButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            triggerHaptic(.medium)
+            action()
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(VisionMode.carInspection.swiftColor.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Attached Photo
