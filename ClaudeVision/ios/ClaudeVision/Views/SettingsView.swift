@@ -453,6 +453,17 @@ struct SettingsView: View {
 
     private var voiceSection: some View {
         Section {
+            Picker(selection: $config.speechLanguage) {
+                ForEach(SpeechLanguage.allCases) { language in
+                    Text(language.displayName).tag(language)
+                }
+            } label: {
+                HStack(spacing: 14) {
+                    settingIcon("globe", color: .green)
+                    Text("Language")
+                }
+            }
+
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 14) {
                     settingIcon("waveform", color: .green)
@@ -482,7 +493,7 @@ struct SettingsView: View {
                 .textCase(nil)
                 .font(.subheadline.weight(.semibold))
         } footer: {
-            Text("Controls how long VisionClaude waits after you stop speaking before sending your message. Lower values feel snappier.")
+            Text("Language is what VisionClaude listens for and what Claude replies in. Pause Threshold controls how long VisionClaude waits after you stop speaking before sending your message. Lower values feel snappier.")
         }
     }
 

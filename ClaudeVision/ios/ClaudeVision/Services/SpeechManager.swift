@@ -129,7 +129,8 @@ class SpeechManager: NSObject, ObservableObject {
     @Published var isSpeaking: Bool = false
 
     // STT
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: SpeechLanguage.english.localeIdentifier))
+    private(set) var language: SpeechLanguage = .english
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let audioEngine = AVAudioEngine()
@@ -172,6 +173,16 @@ class SpeechManager: NSObject, ObservableObject {
         print("[Speech] Voice changed to: \(voice.name)")
     }
 
+    /// Sets the language to listen for, and stops listening if it changed: call startListening() to
+    /// carry on in the new one. Replies are read in whatever language they're written in.
+    func setLanguage(_ newLanguage: SpeechLanguage) {
+        guard newLanguage != language else { return }
+        if isListening { stopListening() }
+        language = newLanguage
+        speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: newLanguage.localeIdentifier))
+        print("[Speech] Language: \(newLanguage.localeIdentifier)")
+    }
+
     // MARK: - Authorization
 
     func requestAuthorization() async -> Bool {
@@ -200,11 +211,16 @@ class SpeechManager: NSObject, ObservableObject {
         // Reset audio engine to pick up current route (iPhone mic vs Bluetooth)
         audioEngine.reset()
 
+        guard let speechRecognizer, speechRecognizer.isAvailable else {
+            throw NSError(domain: "SpeechManager", code: -2,
+                         userInfo: [NSLocalizedDescriptionKey: "\(language.displayName) speech recognition isn't available right now. Check your internet connection."])
+        }
+
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
 
-        if speechRecognizer?.supportsOnDeviceRecognition == true {
+        if speechRecognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
 
@@ -228,7 +244,7 @@ class SpeechManager: NSObject, ObservableObject {
         audioEngine.prepare()
         try audioEngine.start()
 
-        recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, error in
+        recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
                 guard let self else { return }
                 if let result {
@@ -348,16 +364,24 @@ class SpeechManager: NSObject, ObservableObject {
 
     private func speakWithApple(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        utterance.voice = appleVoice(for: SpeechLanguage.dominant(in: text))
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-
-        if let premiumVoice = AVSpeechSynthesisVoice.speechVoices().first(where: {
-            $0.language == "en-US" && $0.quality == .enhanced
-        }) {
-            utterance.voice = premiumVoice
-        }
-
         appleSynthesizer.speak(utterance)
+    }
+
+    private func appleVoice(for language: SpeechLanguage) -> AVSpeechSynthesisVoice? {
+        let installed = AVSpeechSynthesisVoice.speechVoices()
+        switch language {
+        case .english:
+            return installed.first { $0.language == "en-US" && $0.quality == .enhanced }
+                ?? AVSpeechSynthesisVoice(language: "en-US")
+        case .arabic:
+            // Apple's Arabic voice is "ar-001" or "ar-SA" depending on the iOS version.
+            let best = installed
+                .filter { $0.language == "ar" || $0.language.hasPrefix("ar-") }
+                .max { $0.quality.rawValue < $1.quality.rawValue }
+            return best ?? AVSpeechSynthesisVoice(language: language.localeIdentifier)
+        }
     }
 
     func setPauseThreshold(_ threshold: TimeInterval) {

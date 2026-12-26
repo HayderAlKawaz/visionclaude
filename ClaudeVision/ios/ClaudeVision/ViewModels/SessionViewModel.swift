@@ -29,6 +29,9 @@ class SessionViewModel: ObservableObject {
             )
             speechManager.setVoice(config.elevenLabsVoiceId)
             speechManager.setPauseThreshold(config.speechPauseThreshold)
+            let wasListening = speechManager.isListening
+            speechManager.setLanguage(config.speechLanguage)
+            if wasListening && !speechManager.isListening { startListening() }
             config.save()
         }
     }
@@ -293,6 +296,7 @@ class SessionViewModel: ObservableObject {
             state = .listening
             errorMessage = nil
         } catch {
+            state = .idle
             errorMessage = "Mic: \(error.localizedDescription)"
         }
     }
@@ -309,6 +313,7 @@ class SessionViewModel: ObservableObject {
         }
 
         speechManager.setPauseThreshold(config.speechPauseThreshold)
+        speechManager.setLanguage(config.speechLanguage)
 
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
@@ -336,7 +341,9 @@ class SessionViewModel: ObservableObject {
         errorMessage = nil
 
         // Prepend mode system prompt as context
-        let modeContext = modeManager.activeMode.systemPrompt
+        let modeContext = [modeManager.activeMode.systemPrompt, config.speechLanguage.replyInstruction]
+            .compactMap { $0 }
+            .joined(separator: " ")
         let fullText = "[Mode: \(modeManager.activeMode.name)] \(modeContext)\n\nUser: \(text)"
 
         // Grab latest frame
