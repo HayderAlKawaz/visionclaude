@@ -61,6 +61,9 @@ class SessionViewModel: ObservableObject {
     private var micRetryTask: Task<Void, Never>?
     /// The mic failed to start, and should be tried again when the app is next on screen.
     private var micNeedsRestart = false
+    private var listeningStartedAt = Date.distantPast
+    private var quickStops = 0
+    private var resumeID: UUID?
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
@@ -109,10 +112,17 @@ class SessionViewModel: ObservableObject {
                 self.transcript.append(TranscriptMessage(role: .assistant, text: text))
                 self.isProcessing = false
 
+                // Don't talk over the user: they can read this reply, and their next words are sent.
+                if self.speechManager.isUserTalking {
+                    self.state = .listening
+                    return
+                }
+                if !self.speechManager.isWaitingForInterruption { self.listenForInterruption() }
+
                 if let audioUrl, let url = URL(string: audioUrl) {
                     // Play TTS audio from channel server
                     self.state = .speaking
-                    self.speechManager.playRemoteAudio(url: url) { [weak self] in
+                    self.speechManager.playRemoteAudio(url: url, text: text) { [weak self] in
                         Task { @MainActor in
                             guard let self, self.isConnected, self.state == .speaking else { return }
                             self.startListening()
@@ -287,7 +297,11 @@ class SessionViewModel: ObservableObject {
 
     func toggleListening() {
         micRetryTask?.cancel()
-        if speechManager.isListening {
+        if state == .thinking {
+            // Stop waiting for the reply and take a new question.
+            isProcessing = false
+            startListening()
+        } else if speechManager.isListening {
             speechManager.stopListening()
             state = .idle
         } else {
@@ -319,6 +333,39 @@ class SessionViewModel: ObservableObject {
         }
     }
 
+    /// Keeps the mic on while Claude thinks and speaks, so the user can cut in. Claude carries on if
+    /// the mic can't start.
+    private func listenForInterruption() {
+        guard bridge.mode == .channel else { return }
+        do {
+            try speechManager.startListening(forInterruption: true)
+            listeningStartedAt = Date()
+        } catch {
+            speechManager.stopListening()
+            print("[Session] Can't listen for interruptions: \(error.localizedDescription)")
+        }
+    }
+
+    /// Speech recognition stops by itself after a silence. Start it again, unless it keeps failing.
+    private func resumeListening() {
+        quickStops = Date().timeIntervalSince(listeningStartedAt) < 3 ? quickStops + 1 : 0
+        guard quickStops < 4 else {
+            quickStops = 0
+            if state == .listening { state = .idle }
+            return
+        }
+        let id = UUID()
+        resumeID = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.resumeID == id, self.isConnected, !self.speechManager.isListening else { return }
+            switch self.state {
+            case .listening: self.startListening()
+            case .thinking, .speaking: self.listenForInterruption()
+            case .idle, .disconnected: break
+            }
+        }
+    }
+
     /// Returns the error if the microphone couldn't start.
     private func tryStartListening() -> Error? {
         if speechManager.isSpeaking {
@@ -326,6 +373,7 @@ class SessionViewModel: ObservableObject {
         }
         do {
             try speechManager.startListening()
+            listeningStartedAt = Date()
             micNeedsRestart = false
             state = .listening
             errorMessage = nil
@@ -345,6 +393,14 @@ class SessionViewModel: ObservableObject {
                 await self?.handleUserSpeech(text)
             }
         }
+
+        speechManager.onInterruption = { [weak self] in
+            guard let self, self.state == .speaking else { return }
+            print("[Session] User cut in")
+            self.state = .listening
+            self.speechManager.stopSpeaking()
+        }
+        speechManager.onListeningEnded = { [weak self] in self?.resumeListening() }
 
         speechManager.setPauseThreshold(config.speechPauseThreshold)
         speechManager.setLanguage(config.speechLanguage)
@@ -374,7 +430,13 @@ class SessionViewModel: ObservableObject {
     }
 
     private func handleUserSpeech(_ text: String) async {
-        guard !isProcessing else { return }
+        // Claude Code takes follow-ups while it's thinking. The gateway answers one at a time.
+        guard !isProcessing || bridge.mode == .channel else { return }
+        if state == .listening, InterruptionFilter.isOnlyStop(text) {
+            startListening()
+            return
+        }
+        speechManager.stopSpeaking()
         isProcessing = true
 
         transcript.append(TranscriptMessage(role: .user, text: text))
@@ -422,6 +484,7 @@ class SessionViewModel: ObservableObject {
                 bridge.sendMessage(text: fullText, image: image, source: source)
             }
             print("[Session] Sent to channel: \"\(text)\" with \(image != nil ? "image" : "no image") [mode: \(modeManager.activeMode.name)]")
+            if isProcessing { listenForInterruption() }
             // Reply comes back via onReply callback — don't set isProcessing = false here
 
         } else {
@@ -484,5 +547,7 @@ class SessionViewModel: ObservableObject {
         transcript.removeAll()
         bridge.resetConversation()
         errorMessage = nil
+        isProcessing = false
+        if state == .thinking || state == .speaking { startListening() }
     }
 }

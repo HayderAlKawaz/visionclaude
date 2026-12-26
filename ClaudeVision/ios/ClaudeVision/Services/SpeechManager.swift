@@ -87,13 +87,16 @@ class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var completion: (() -> Void)?
 
-    func play(data: Data, completion: @escaping () -> Void) {
+    /// Pass keepMicOn while listening: switching to playback only would cut off the microphone.
+    func play(data: Data, keepMicOn: Bool, completion: @escaping () -> Void) {
         self.completion = completion
 
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try session.setActive(true)
+            if !keepMicOn {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                try session.setActive(true)
+            }
 
             player = try AVAudioPlayer(data: data)
             player?.delegate = self
@@ -119,6 +122,54 @@ class AudioDataPlayer: NSObject, AVAudioPlayerDelegate {
     }
 }
 
+// MARK: - Interruption Filter
+
+/// Picks out the user's words from what the microphone hears while Claude is busy. The mic can pick
+/// up Claude's own voice, so words that match the reply being read aloud are ignored.
+enum InterruptionFilter {
+    private static let stopWords: Set<String> = ["stop", "wait", "pause", "قف", "توقف", "وقف", "انتظر", "لحظة"]
+
+    private static func normalize(_ word: String) -> String {
+        String(word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) && !CharacterSet.nonBaseCharacters.contains($0) })
+    }
+
+    private static func words(in text: String) -> [(original: String, key: String)] {
+        text.split(whereSeparator: \.isWhitespace)
+            .map { (String($0), normalize(String($0))) }
+            .filter { !$0.1.isEmpty }
+    }
+
+    /// The user's words, or nil if there aren't enough to be sure they're talking.
+    static func userSpeech(in heard: String, whileSaying spoken: String) -> String? {
+        let heard = words(in: heard)
+        let reply = words(in: spoken).map(\.key)
+        let replyWords = Set(reply)
+        let replyPairs = Set(zip(reply, reply.dropFirst()).map { "\($0) \($1)" })
+
+        func isNew(_ i: Int) -> Bool { !replyWords.contains(heard[i].key) }
+        func isPair(_ i: Int) -> Bool {
+            i >= 0 && i + 1 < heard.count && replyPairs.contains("\(heard[i].key) \(heard[i + 1].key)")
+        }
+
+        for i in heard.indices where isNew(i) {
+            let newNearby = (i..<min(i + 4, heard.count)).filter(isNew).count
+            guard newNearby >= 2 || stopWords.contains(heard[i].key) else { continue }
+            // Include common words just before, such as "is the", unless they came from the reply.
+            var start = i
+            while start > 0, !isPair(start - 1), !isPair(start - 2) { start -= 1 }
+            return heard[start...].map(\.original).joined(separator: " ")
+        }
+        return nil
+    }
+
+    /// True for "stop" or "wait" alone: the user wants quiet, not an answer.
+    static func isOnlyStop(_ text: String) -> Bool {
+        let keys = words(in: text).map(\.key)
+        return !keys.isEmpty && keys.allSatisfy(stopWords.contains)
+    }
+}
+
 // MARK: - Speech Manager
 
 @MainActor
@@ -141,12 +192,28 @@ class SpeechManager: NSObject, ObservableObject {
 
     // Fallback TTS — Apple (if no ElevenLabs key)
     private let appleSynthesizer = AVSpeechSynthesizer()
+    private var appleUtterance: (utterance: ObjectIdentifier, speechID: Int)?
 
     // Pause detection
     private var silenceTimer: Timer?
     private var pauseThreshold: TimeInterval = 1.5
     var onSpeechPause: ((String) -> Void)?
     var onSpeechFinished: (() -> Void)?
+
+    // Talking over Claude
+    /// The user started talking while Claude was thinking or speaking.
+    var onInterruption: (() -> Void)?
+    /// Listening ended by itself, for example after a long silence.
+    var onListeningEnded: (() -> Void)?
+    /// True while listening for an interruption, rather than for the user's turn.
+    private(set) var isWaitingForInterruption = false
+    private var replyBeingSpoken = ""
+    /// Change with each start, so that late callbacks from an earlier one are ignored.
+    private var listeningID = 0
+    private var speechID = 0
+
+    /// The user is partway through saying something.
+    var isUserTalking: Bool { isListening && !transcribedText.isEmpty }
 
     override init() {
         super.init()
@@ -196,14 +263,18 @@ class SpeechManager: NSObject, ObservableObject {
 
     // MARK: - STT (Apple Speech — on-device)
 
-    func startListening() throws {
+    /// Pass forInterruption to listen without stopping Claude's speech: only clear speech from the
+    /// user then counts.
+    func startListening(forInterruption: Bool = false) throws {
         // Stop any current speech first, then wait for audio session to settle
-        if isSpeaking {
+        if isSpeaking && !forInterruption {
             stopSpeaking()
             // Give audio session time to transition before reconfiguring
             Thread.sleep(forTimeInterval: 0.15)
         }
         stopListening()
+        isWaitingForInterruption = forInterruption
+        if !isSpeaking { replyBeingSpoken = "" }
 
         // Reconfigure audio session for recording
         try? AudioSessionManager.shared.configureForVoiceChat()
@@ -244,15 +315,19 @@ class SpeechManager: NSObject, ObservableObject {
         audioEngine.prepare()
         try audioEngine.start()
 
+        let id = listeningID
         recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, id == self.listeningID else { return }
                 if let result {
-                    self.transcribedText = result.bestTranscription.formattedString
-                    self.resetSilenceTimer()
+                    self.handleHeard(result.bestTranscription.formattedString)
                     if result.isFinal { self.handleFinalResult() }
                 }
-                if error != nil { self.stopListening() }
+                // Handling a final result may have stopped listening already.
+                if error != nil, id == self.listeningID {
+                    self.stopListening()
+                    self.onListeningEnded?()
+                }
             }
         }
 
@@ -260,7 +335,24 @@ class SpeechManager: NSObject, ObservableObject {
         transcribedText = ""
     }
 
+    private func handleHeard(_ heard: String) {
+        if isWaitingForInterruption {
+            guard let speech = InterruptionFilter.userSpeech(in: heard, whileSaying: replyBeingSpoken) else { return }
+            isWaitingForInterruption = false
+            transcribedText = speech
+            onInterruption?()
+        } else if replyBeingSpoken.isEmpty {
+            transcribedText = heard
+        } else {
+            // Carrying on after an interruption: what was heard still starts with Claude's voice.
+            transcribedText = InterruptionFilter.userSpeech(in: heard, whileSaying: replyBeingSpoken) ?? transcribedText
+        }
+        resetSilenceTimer()
+    }
+
     func stopListening() {
+        listeningID += 1
+        isWaitingForInterruption = false
         silenceTimer?.invalidate()
         silenceTimer = nil
         audioEngine.stop()
@@ -288,82 +380,107 @@ class SpeechManager: NSObject, ObservableObject {
 
     private func handleFinalResult() {
         let text = transcribedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
         stopListening()
-        onSpeechPause?(text)
+        if text.isEmpty {
+            onListeningEnded?()
+        } else {
+            onSpeechPause?(text)
+        }
     }
 
     // MARK: - TTS
 
-    func speak(_ text: String) {
+    /// Marks the start of a new reply, replacing any still being read.
+    private func beginSpeaking(_ text: String) -> Int {
+        speechID += 1
+        AudioDataPlayer.shared.stop()
+        appleSynthesizer.stopSpeaking(at: .immediate)
+        replyBeingSpoken = text
         isSpeaking = true
+        return speechID
+    }
+
+    private func finishSpeaking(_ id: Int) {
+        guard id == speechID else { return }
+        isSpeaking = false
+        onSpeechFinished?()
+    }
+
+    func speak(_ text: String) {
+        let id = beginSpeaking(text)
 
         if let client = elevenLabsClient {
-            speakWithElevenLabs(client, text: text)
+            speakWithElevenLabs(client, text: text, id: id)
         } else {
-            speakWithApple(text)
+            speakWithApple(text, id: id)
         }
     }
 
     func stopSpeaking() {
+        speechID += 1
         AudioDataPlayer.shared.stop()
         appleSynthesizer.stopSpeaking(at: .immediate)
         isSpeaking = false
     }
 
     /// Play TTS audio from a remote URL (used in channel mode where server generates TTS)
-    func playRemoteAudio(url: URL, completion: @escaping () -> Void) {
-        isSpeaking = true
+    func playRemoteAudio(url: URL, text: String, completion: @escaping () -> Void) {
+        let id = beginSpeaking(text)
         Task {
             do {
                 let (data, response) = try await URLSession.shared.data(from: url)
+                guard id == self.speechID else { return }
                 guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                     print("[Speech] Remote audio fetch failed")
-                    await MainActor.run { self.isSpeaking = false }
+                    self.isSpeaking = false
                     completion()
                     return
                 }
                 print("[Speech] Playing remote audio: \(data.count) bytes from \(url.lastPathComponent)")
-                AudioDataPlayer.shared.play(data: data) { [weak self] in
+                AudioDataPlayer.shared.play(data: data, keepMicOn: self.isListening) { [weak self] in
                     Task { @MainActor in
-                        self?.isSpeaking = false
+                        guard let self, id == self.speechID else { return }
+                        self.isSpeaking = false
                         print("[Speech] Remote audio playback finished")
+                        completion()
                     }
-                    completion()
                 }
             } catch {
                 print("[Speech] Remote audio error: \(error)")
-                await MainActor.run { self.isSpeaking = false }
+                guard id == self.speechID else { return }
+                self.isSpeaking = false
                 completion()
             }
         }
     }
 
-    private func speakWithElevenLabs(_ client: ElevenLabsTTSClient, text: String) {
+    private func speakWithElevenLabs(_ client: ElevenLabsTTSClient, text: String, id: Int) {
         Task {
             do {
                 let voiceName = ElevenLabsVoice.voice(for: elevenLabsVoiceId).name
                 print("[Speech] ElevenLabs: synthesizing (voice: \(voiceName))...")
                 let audioData = try await client.synthesize(text: text, voiceId: elevenLabsVoiceId)
+                guard id == speechID else { return }
                 print("[Speech] ElevenLabs: received \(audioData.count) bytes, playing...")
 
-                AudioDataPlayer.shared.play(data: audioData) { [weak self] in
+                AudioDataPlayer.shared.play(data: audioData, keepMicOn: isListening) { [weak self] in
                     Task { @MainActor in
-                        self?.isSpeaking = false
-                        self?.onSpeechFinished?()
+                        self?.finishSpeaking(id)
                         print("[Speech] ElevenLabs playback finished")
                     }
                 }
             } catch {
                 print("[Speech] ElevenLabs error: \(error.localizedDescription)")
+                guard id == speechID else { return }
                 print("[Speech] Falling back to Apple TTS...")
-                speakWithApple(text)
+                speakWithApple(text, id: id)
             }
         }
     }
 
-    private func speakWithApple(_ text: String) {
+    private func speakWithApple(_ text: String, id: Int) {
         let utterance = AVSpeechUtterance(string: text)
+        appleUtterance = (ObjectIdentifier(utterance), id)
         utterance.voice = appleVoice(for: SpeechLanguage.dominant(in: text))
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         appleSynthesizer.speak(utterance)
@@ -396,13 +513,17 @@ class SpeechManager: NSObject, ObservableObject {
 
 extension SpeechManager: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in
-            self.isSpeaking = false
-            self.onSpeechFinished?()
-        }
+        endUtterance(ObjectIdentifier(utterance))
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.isSpeaking = false }
+        endUtterance(ObjectIdentifier(utterance))
+    }
+
+    private nonisolated func endUtterance(_ utterance: ObjectIdentifier) {
+        Task { @MainActor in
+            guard let current = self.appleUtterance, current.utterance == utterance else { return }
+            self.finishSpeaking(current.speechID)
+        }
     }
 }
