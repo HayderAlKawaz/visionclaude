@@ -43,6 +43,9 @@ class SessionViewModel: ObservableObject {
     @Published var frameSourceStatus: FrameSourceStatus = .disconnected
     @Published var rayBanFrame: UIImage?
 
+    // A photo from the library, sent with the next question in place of the camera view
+    @Published private(set) var attachedPhoto: UIImage?
+
     // Mode system
     @Published var modeManager = ModeManager()
 
@@ -55,6 +58,9 @@ class SessionViewModel: ObservableObject {
     let cameraManager = CameraManager()
     let rayBanManager = RayBanManager()
     private var cancellables = Set<AnyCancellable>()
+    private var micRetryTask: Task<Void, Never>?
+    /// The mic failed to start, and should be tried again when the app is next on screen.
+    private var micNeedsRestart = false
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
@@ -209,6 +215,7 @@ class SessionViewModel: ObservableObject {
     }
 
     func disconnect() {
+        micRetryTask?.cancel()
         speechManager.stopListening()
         speechManager.stopSpeaking()
         cameraManager.stop()
@@ -279,6 +286,7 @@ class SessionViewModel: ObservableObject {
     // MARK: - Voice
 
     func toggleListening() {
+        micRetryTask?.cancel()
         if speechManager.isListening {
             speechManager.stopListening()
             state = .idle
@@ -288,16 +296,42 @@ class SessionViewModel: ObservableObject {
     }
 
     func startListening() {
+        micRetryTask?.cancel()
+        micRetryTask = nil
+        guard let error = tryStartListening() else { return }
+
+        // iOS won't start the mic while another app is on screen, and it can fail for a moment while
+        // the glasses' Bluetooth audio changes over. Try again before reporting it.
+        state = .idle
+        micNeedsRestart = true
+        print("[Session] Mic failed to start, retrying: \(error.localizedDescription)")
+        micRetryTask = Task { @MainActor [weak self] in
+            var lastError = error
+            for delay in [0.5, 1.0, 2.0] {
+                try? await Task.sleep(for: .seconds(delay))
+                // Leave it if something else has started meanwhile.
+                guard let self, !Task.isCancelled, self.isConnected, self.state == .idle else { return }
+                guard let retryError = self.tryStartListening() else { return }
+                lastError = retryError
+            }
+            self?.speechManager.stopListening()
+            self?.errorMessage = "The microphone couldn't start. Keep VisionClaude on screen, end any calls, then tap the mic. (\((lastError as NSError).code))"
+        }
+    }
+
+    /// Returns the error if the microphone couldn't start.
+    private func tryStartListening() -> Error? {
         if speechManager.isSpeaking {
             speechManager.stopSpeaking()
         }
         do {
             try speechManager.startListening()
+            micNeedsRestart = false
             state = .listening
             errorMessage = nil
+            return nil
         } catch {
-            state = .idle
-            errorMessage = "Mic: \(error.localizedDescription)"
+            return error
         }
     }
 
@@ -315,8 +349,16 @@ class SessionViewModel: ObservableObject {
         speechManager.setPauseThreshold(config.speechPauseThreshold)
         speechManager.setLanguage(config.speechLanguage)
 
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self, self.micNeedsRestart, self.isConnected, self.state == .idle else { return }
+                self.startListening()
+            }
+            .store(in: &cancellables)
+
         NotificationCenter.default.publisher(for: .audioInterruptionBegan)
             .sink { [weak self] _ in
+                self?.micRetryTask?.cancel()
                 self?.speechManager.stopListening()
                 self?.speechManager.stopSpeaking()
                 self?.state = .idle
@@ -344,18 +386,25 @@ class SessionViewModel: ObservableObject {
         let modeContext = [modeManager.activeMode.systemPrompt, config.speechLanguage.replyInstruction]
             .compactMap { $0 }
             .joined(separator: " ")
-        let fullText = "[Mode: \(modeManager.activeMode.name)] \(modeContext)\n\nUser: \(text)"
+        var fullText = "[Mode: \(modeManager.activeMode.name)] \(modeContext)\n\nUser: \(text)"
 
-        // Grab latest frame
+        // Use the attached photo if there is one, otherwise the latest frame
         var image: Data?
         let source: String
-        switch activeFrameSource {
-        case .iPhone:
-            image = cameraManager.consumeFrame()
+        if let photo = attachedPhoto {
+            attachedPhoto = nil
+            image = photo.jpegData(compressionQuality: 0.85)
             source = "iphone"
-        case .rayBan:
-            image = rayBanManager.consumeFrame()
-            source = "rayban"
+            fullText = "[The image is a photo the user picked from their photo library, not the live camera view.]\n" + fullText
+        } else {
+            switch activeFrameSource {
+            case .iPhone:
+                image = cameraManager.consumeFrame()
+                source = "iphone"
+            case .rayBan:
+                image = rayBanManager.consumeFrame()
+                source = "rayban"
+            }
         }
 
         if bridge.mode == .channel {
@@ -393,6 +442,29 @@ class SessionViewModel: ObservableObject {
             }
             isProcessing = false
         }
+    }
+
+    // MARK: - Attached Photo
+
+    /// Attaches a library photo to the next question, scaled down to a size Claude can use in full.
+    func attachPhoto(_ data: Data?) {
+        guard let data, let photo = UIImage(data: data), photo.size.width > 0, photo.size.height > 0 else {
+            errorMessage = "Couldn't open that photo. Try another one."
+            return
+        }
+        let maxSide: CGFloat = 2000
+        let pixels = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+        let ratio = min(1, maxSide / max(pixels.width, pixels.height))
+        let size = CGSize(width: (pixels.width * ratio).rounded(), height: (pixels.height * ratio).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        attachedPhoto = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            photo.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    func removeAttachedPhoto() {
+        attachedPhoto = nil
     }
 
     private func observeSpeechCompletion() {

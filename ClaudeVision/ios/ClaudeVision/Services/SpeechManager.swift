@@ -373,8 +373,11 @@ class SpeechManager: NSObject, ObservableObject {
         let installed = AVSpeechSynthesisVoice.speechVoices()
         switch language {
         case .english:
-            return installed.first { $0.language == "en-US" && $0.quality == .enhanced }
-                ?? AVSpeechSynthesisVoice(language: "en-US")
+            // Downloaded voices are enhanced or premium. Otherwise use the system default.
+            let best = installed
+                .filter { $0.language == "en-US" && $0.quality != .default }
+                .max { $0.quality.rawValue < $1.quality.rawValue }
+            return best ?? AVSpeechSynthesisVoice(language: "en-US")
         case .arabic:
             // Apple's Arabic voice is "ar-001" or "ar-SA" depending on the iOS version.
             let best = installed

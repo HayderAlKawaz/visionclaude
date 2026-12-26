@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import PhotosUI
 
 // MARK: - Anthropic Accent Color
 
@@ -13,6 +14,7 @@ struct ContentView: View {
     @StateObject private var viewModel = SessionViewModel()
     @State private var showSettings = false
     @State private var textInput = ""
+    @State private var pickedPhoto: PhotosPickerItem?
     @State private var hasRequestedPermissions = false
     @State private var isTextFieldFocused = false
     @State private var showQuickActions = false
@@ -106,6 +108,13 @@ struct ContentView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
+                // -- Attached Photo --
+                if let photo = viewModel.attachedPhoto {
+                    attachedPhotoBanner(photo)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                }
+
                 // -- Text Input --
                 textInputBar
                     .padding(.horizontal, 16)
@@ -128,6 +137,14 @@ struct ContentView: View {
                 onConnect: { Task { await viewModel.connect() } },
                 onConnectGlasses: { Task { await viewModel.connectGlasses() } }
             )
+        }
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item else { return }
+            pickedPhoto = nil
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                viewModel.attachPhoto(data)
+            }
         }
         .onTapGesture {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -464,10 +481,50 @@ struct ContentView: View {
         .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    // MARK: - Attached Photo
+
+    private func attachedPhotoBanner(_ photo: UIImage) -> some View {
+        HStack(spacing: 10) {
+            Image(uiImage: photo)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text("Photo ready. Ask your question.")
+                .font(.caption)
+                .foregroundStyle(.white)
+
+            Spacer()
+
+            Button {
+                viewModel.removeAttachedPhoto()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 22, height: 22)
+                    .background(.white.opacity(0.2), in: Circle())
+            }
+            .accessibilityLabel("Remove photo")
+        }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     // MARK: - Text Input Bar
 
     private var textInputBar: some View {
         HStack(spacing: 10) {
+            PhotosPicker(selection: $pickedPhoto, matching: .images) {
+                Image(systemName: "photo")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .accessibilityLabel("Choose a photo to ask about")
+
             HStack(spacing: 8) {
                 TextField("Message...", text: $textInput, axis: .vertical)
                     .lineLimit(1...4)

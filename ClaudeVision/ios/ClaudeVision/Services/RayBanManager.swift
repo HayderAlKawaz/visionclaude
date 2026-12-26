@@ -360,6 +360,8 @@ class RayBanManager: NSObject, ObservableObject, FrameSource {
             connectionStatus = .connected
         case .waitingForDevice, .starting, .paused:
             connectionStatus = .connecting
+            // Don't let Claude answer from a picture taken before the pause.
+            latestFrame = nil
         case .stopping:
             break
         case .stopped:
