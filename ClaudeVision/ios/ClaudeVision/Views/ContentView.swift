@@ -1,6 +1,8 @@
 import SwiftUI
 import AVFoundation
 import PhotosUI
+import ARKit
+import SceneKit
 
 // MARK: - Anthropic Accent Color
 
@@ -15,6 +17,7 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var textInput = ""
     @State private var pickedPhoto: PhotosPickerItem?
+    @State private var showMeasure = false
     @State private var hasRequestedPermissions = false
     @State private var isTextFieldFocused = false
     @State private var showQuickActions = false
@@ -137,6 +140,11 @@ struct ContentView: View {
                 onConnect: { Task { await viewModel.connect() } },
                 onConnectGlasses: { Task { await viewModel.connectGlasses() } }
             )
+        }
+        .fullScreenCover(isPresented: $showMeasure, onDismiss: { viewModel.endMeasuring() }) {
+            MeasureView { photo, measurement in
+                viewModel.attach(photo, measurement: measurement)
+            }
         }
         .onChange(of: pickedPhoto) { _, item in
             guard let item else { return }
@@ -491,7 +499,7 @@ struct ContentView: View {
                 .frame(width: 48, height: 48)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            Text("Photo ready. Ask your question.")
+            Text(viewModel.attachedMeasurement.map { "Measured \($0). Ask your question." } ?? "Photo ready. Ask your question.")
                 .font(.caption)
                 .foregroundStyle(.white)
 
@@ -524,6 +532,20 @@ struct ContentView: View {
                     .background(.ultraThinMaterial, in: Circle())
             }
             .accessibilityLabel("Choose a photo to ask about")
+
+            if ARWorldTrackingConfiguration.isSupported {
+                Button {
+                    viewModel.beginMeasuring()
+                    showMeasure = true
+                } label: {
+                    Image(systemName: "ruler")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .accessibilityLabel("Measure with the iPhone camera")
+            }
 
             HStack(spacing: 8) {
                 TextField("Message...", text: $textInput, axis: .vertical)
@@ -801,5 +823,166 @@ struct RayBanVideoView: UIViewRepresentable {
             displayLink = nil
             super.removeFromSuperview()
         }
+    }
+}
+
+// MARK: - Measure Tool
+
+/// Measures between two tapped points with the iPhone camera. The glasses can't do this: they send
+/// video without depth.
+struct MeasureView: View {
+    let onUse: (UIImage, String) -> Void
+
+    @StateObject private var measurer = Measurer()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            MeasureCameraView(measurer: measurer)
+                .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                HStack {
+                    Button("Close") { dismiss() }
+                    Spacer()
+                    Button("Clear") { measurer.clear() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.black.opacity(0.6))
+
+                Text(measurer.message)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(12)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
+
+                Spacer()
+
+                if let measurement = measurer.measurement {
+                    Button("Ask Claude about this") {
+                        onUse(measurer.sceneView.snapshot(), measurement)
+                        dismiss()
+                    }
+                    .font(.headline)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.anthropicOrange)
+                    .controlSize(.large)
+                }
+            }
+            .padding()
+        }
+        .onAppear { measurer.start() }
+        .onDisappear { measurer.stop() }
+    }
+}
+
+private struct MeasureCameraView: UIViewRepresentable {
+    let measurer: Measurer
+
+    func makeUIView(context: Context) -> ARSCNView { measurer.sceneView }
+    func updateUIView(_ uiView: ARSCNView, context: Context) {}
+}
+
+@MainActor
+final class Measurer: NSObject, ObservableObject {
+    private static let startMessage = "Move the phone slowly over the surface, then tap one end."
+
+    let sceneView = ARSCNView(frame: .zero)
+    @Published private(set) var measurement: String?
+    @Published private(set) var message = Measurer.startMessage
+
+    private var points: [SCNVector3] = []
+    private var nodes: [SCNNode] = []
+
+    override init() {
+        super.init()
+        sceneView.automaticallyUpdatesLighting = true
+        sceneView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(didTap(_:))))
+    }
+
+    func start() {
+        let configuration = ARWorldTrackingConfiguration()
+        configuration.planeDetection = [.horizontal, .vertical]
+        // Phones with LiDAR measure curved surfaces, such as car panels, far better.
+        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+            configuration.sceneReconstruction = .mesh
+        }
+        sceneView.session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    func stop() {
+        sceneView.session.pause()
+    }
+
+    func clear() {
+        nodes.forEach { $0.removeFromParentNode() }
+        nodes = []
+        points = []
+        measurement = nil
+        message = Self.startMessage
+    }
+
+    @objc private func didTap(_ gesture: UITapGestureRecognizer) {
+        if points.count == 2 { clear() }
+
+        let location = gesture.location(in: sceneView)
+        guard let query = sceneView.raycastQuery(from: location, allowing: .estimatedPlane, alignment: .any),
+              let hit = sceneView.session.raycast(query).first else {
+            message = "Can't find the surface there. Move closer, or move the phone slowly, and tap again."
+            return
+        }
+
+        let position = hit.worldTransform.columns.3
+        let point = SCNVector3(position.x, position.y, position.z)
+        points.append(point)
+        addDot(at: point)
+
+        guard points.count == 2 else {
+            message = "Now tap the other end."
+            return
+        }
+        addLine(from: points[0], to: points[1])
+        let text = Self.describe(meters: Self.distance(points[0], points[1]))
+        measurement = text
+        message = "About \(text)"
+    }
+
+    private func addDot(at point: SCNVector3) {
+        let sphere = SCNSphere(radius: 0.003)
+        sphere.firstMaterial = Self.material()
+        let node = SCNNode(geometry: sphere)
+        node.position = point
+        add(node)
+    }
+
+    private func addLine(from start: SCNVector3, to end: SCNVector3) {
+        let source = SCNGeometrySource(vertices: [start, end])
+        let element = SCNGeometryElement(indices: [Int32(0), Int32(1)], primitiveType: .line)
+        let line = SCNGeometry(sources: [source], elements: [element])
+        line.firstMaterial = Self.material()
+        add(SCNNode(geometry: line))
+    }
+
+    private func add(_ node: SCNNode) {
+        sceneView.scene.rootNode.addChildNode(node)
+        nodes.append(node)
+    }
+
+    private static func material() -> SCNMaterial {
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor(Color.anthropicOrange)
+        material.lightingModel = .constant
+        material.readsFromDepthBuffer = false
+        return material
+    }
+
+    private static func distance(_ a: SCNVector3, _ b: SCNVector3) -> Double {
+        let dx = Double(a.x - b.x), dy = Double(a.y - b.y), dz = Double(a.z - b.z)
+        return (dx * dx + dy * dy + dz * dz).squareRoot()
+    }
+
+    static func describe(meters: Double) -> String {
+        String(format: "%.1f inches (%.1f cm)", meters / 0.0254, meters * 100)
     }
 }

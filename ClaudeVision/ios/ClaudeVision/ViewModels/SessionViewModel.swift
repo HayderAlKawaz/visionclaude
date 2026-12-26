@@ -45,6 +45,8 @@ class SessionViewModel: ObservableObject {
 
     // A photo from the library, sent with the next question in place of the camera view
     @Published private(set) var attachedPhoto: UIImage?
+    /// The size measured in the attached photo, if it came from the Measure tool.
+    @Published private(set) var attachedMeasurement: String?
 
     // Mode system
     @Published var modeManager = ModeManager()
@@ -457,7 +459,12 @@ class SessionViewModel: ObservableObject {
             attachedPhoto = nil
             image = photo.jpegData(compressionQuality: 0.85)
             source = "iphone"
-            fullText = "[The image is a photo the user picked from their photo library, not the live camera view.]\n" + fullText
+            if let measurement = attachedMeasurement {
+                fullText = "[The image is from the phone's measuring tool. The distance between the two orange dots is about \(measurement).]\n" + fullText
+            } else {
+                fullText = "[The image is a photo the user picked from their photo library, not the live camera view.]\n" + fullText
+            }
+            attachedMeasurement = nil
         } else {
             switch activeFrameSource {
             case .iPhone:
@@ -515,6 +522,10 @@ class SessionViewModel: ObservableObject {
             errorMessage = "Couldn't open that photo. Try another one."
             return
         }
+        attach(photo, measurement: nil)
+    }
+
+    func attach(_ photo: UIImage, measurement: String?) {
         let maxSide: CGFloat = 2000
         let pixels = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
         let ratio = min(1, maxSide / max(pixels.width, pixels.height))
@@ -524,10 +535,23 @@ class SessionViewModel: ObservableObject {
         attachedPhoto = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             photo.draw(in: CGRect(origin: .zero, size: size))
         }
+        attachedMeasurement = measurement
     }
 
     func removeAttachedPhoto() {
         attachedPhoto = nil
+        attachedMeasurement = nil
+    }
+
+    // MARK: - Measure Tool
+
+    /// The Measure tool needs the iPhone camera to itself.
+    func beginMeasuring() {
+        cameraManager.stop()
+    }
+
+    func endMeasuring() {
+        if activeFrameSource == .iPhone { switchFrameSource() }
     }
 
     private func observeSpeechCompletion() {

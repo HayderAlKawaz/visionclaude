@@ -37,6 +37,16 @@ struct VisionMode: Identifiable, Codable, Equatable {
         isBuiltIn: true
     )
 
+    static let carInspection = VisionMode(
+        id: "car_inspection",
+        name: "Car Inspection",
+        icon: "car.fill",
+        color: "#10B981",
+        systemPrompt: "You are helping inspect a rental car for damage. For each finding, give the panel and side, the type of damage (scratch, dent, scuff, crack, chip, missing part), the approximate size and how serious it looks. Report only what is clearly visible. If it could be a reflection, dirt or shadow, say so and ask for a closer or different angle. Never guess an exact size: use a measurement if one is given, or compare with an object of known size, such as a US license plate, twelve by six inches, and say it is an estimate. Don't say who caused the damage or when, and don't give a repair price as final. Keep track of findings during the conversation. When asked for a summary, list them all by panel, then name the areas not yet checked.",
+        quickActions: ["What damage do you see?", "Is this a scratch or dirt?", "What should I check next?", "Summarize the damage"],
+        isBuiltIn: true
+    )
+
     static let mechanic = VisionMode(
         id: "mechanic",
         name: "Mechanic",
@@ -118,6 +128,6 @@ struct VisionMode: Identifiable, Codable, Equatable {
     )
 
     static let builtInModes: [VisionMode] = [
-        general, mechanic, hvac, plumber, electrician, qrScanner, inventory, safetyInspector, documentReader
+        general, carInspection, mechanic, hvac, plumber, electrician, qrScanner, inventory, safetyInspector, documentReader
     ]
 }
