@@ -69,7 +69,8 @@ test('earlier damage is recorded but not charged', async () => {
   i.addDamage(scratch)
   await i.finish(done)
   now = new Date('2026-12-28T18:00:00Z')
-  expect(await i.start({ plate: 'ABC-123', stage: 'return' })).toContain('Left rear door: scratch')
+  expect(await i.start({ plate: 'ABC-123', stage: 'return' })).toContain('1 earlier inspection.')
+  expect(i.history({ plate: 'ABC123' })).toContain('Left rear door: scratch')
   expect(i.addDamage({ ...scratch, already_there: 'yes' })).toContain('Total so far: $0')
 })
 

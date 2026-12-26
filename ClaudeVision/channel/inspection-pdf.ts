@@ -202,6 +202,6 @@ function describeWork(d: Damage): string {
     hours(d.mechanical_hours, 'mechanical labor'),
     d.parts.high ? `parts ${money(d.parts)}` : '',
     d.other.high ? `outside work ${money(d.other)}` : '',
-    d.already_there === 'yes' ? 'recorded before this rental' : d.already_there === 'no' ? 'not seen at the earlier inspection' : 'not confirmed as new',
+    d.already_there === 'yes' ? 'recorded before this rental' : d.already_there === 'no' ? 'not seen at the earlier inspection' : '',
   ].filter(Boolean).join(', ') + '.'
 }

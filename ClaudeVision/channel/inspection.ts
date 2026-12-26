@@ -355,7 +355,7 @@ export class Inspections {
     return [
       closed,
       `Opened ${dir}.`,
-      earlier.length ? `Earlier inspections of ${plate}:\n${this.describe(earlier)}` : `No earlier inspection of ${plate}, so there is nothing to show which damage is new.`,
+      earlier.length ? `This car has ${earlier.length} earlier inspection${earlier.length > 1 ? 's' : ''}. Compare only if the user asks, with inspection_history.` : '',
     ].filter(Boolean).join('\n')
   }
 
@@ -590,11 +590,9 @@ export const describeRates = (r: Rates) =>
 function staffNotes(data: Inspection, rates: Rates): string {
   const total = totalOf(data.damages, rates)
   const admin = each(e => adminChargeLimit(total.labor[e] + total.parts[e]))
-  const unsure = data.damages.filter(d => d.already_there === 'unknown').map(d => d.panel)
   return [
     `STAFF ONLY: ${data.plate}`,
     '',
-    unsure.length ? `Not confirmed as new, so compare with the pickup photos: ${unsure.join(', ')}.` : '',
     missing(data).length ? `Missing for a claim: ${missing(data).join('; ')}.` : '',
     data.notes ? `Notes: ${data.notes}` : '',
     '',
@@ -617,7 +615,7 @@ const choice = (values: string[], description: string) => ({ type: 'string', enu
 export const INSPECTION_TOOLS = [
   {
     name: 'start_inspection',
-    description: 'Open a folder for a car by license plate. Photos sent from the phone are saved there until finish_inspection. Returns earlier inspections of the same car.',
+    description: 'Open a folder for a car by license plate. Photos sent from the phone are saved there until finish_inspection. Says if the car has earlier inspections.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -696,7 +694,7 @@ export const INSPECTION_TOOLS = [
           required: ['labor_hours', 'parts'],
         },
         photo_paths: { type: 'array', items: { type: 'string' }, description: 'file_path of each photo showing it' },
-        already_there: choice(['yes', 'no', 'unknown'], 'From an earlier inspection: was it recorded before this rental? "unknown" if there is none.'),
+        already_there: choice(['yes', 'no', 'unknown'], 'Only if the user asked to compare, or says so: was it there before this rental? Leave out otherwise.'),
       },
       required: ['panel', 'type', 'severity', 'operation'],
     },
@@ -720,7 +718,7 @@ export const INSPECTION_TOOLS = [
   },
   {
     name: 'inspection_history',
-    description: 'List earlier inspections of a car.',
+    description: 'List earlier inspections of a car and their damage. Only when the user asks to compare.',
     inputSchema: { type: 'object', properties: { plate: string('License plate') }, required: ['plate'] },
   },
   {
@@ -751,11 +749,11 @@ export const INSPECTION_INSTRUCTIONS = [
   '- Record only what is clearly visible. If it could be dirt, a shadow or a reflection, ask for a closer photo first.',
   '- Give the hours and part prices a San Diego appraiser would, as honest ranges. The server adds tax and standard shop steps such as scans, so leave those out. Use "inspect" when a photo is not enough.',
   '- As a guide, appraisals allow about 1 to 3 body hours for a door scratch or small dent, 3 to 4 for a bumper cover or quarter panel, 2 to 3 paint hours per panel, more for pearl or three-stage paint, plus body time to take off handles, trim and lamps.',
-  '- Compare with earlier inspections. If damage was recorded before, set already_there to "yes" and say so.',
+  '- Comparing with earlier inspections is optional. Do it only when the user asks: call inspection_history, and set already_there to "yes" on damage recorded before. Otherwise do not bring it up.',
   '- If anyone else is there, a customer or an employee, tell them before anything else: "This conversation will be written down and saved with the inspection. Is that okay with you?" Call conversation_notes with their own answer. The user cannot answer for them.',
   '- While notes are on, people are talking to each other, and every message carries whatever the camera sees. Reply only when a message is clearly meant for you or is an inspection or damage photo. Otherwise call stay_quiet.',
   '- When the user is done, ask in one short question for what a claim needs and you do not have: rental agreement number, and when, where and how it happened. Save the answers with record_details. If they would rather finish, carry on.',
   '- Then call finish_inspection. Give the total, where the folder is, and what is still missing.',
   '- Write everything you save in English, whatever language is spoken. Do not save the names of renters.',
-  '- Always call it an approximate estimate, not a licensed appraisal. Never say the customer caused the damage: say what is new since pickup, or that there is no pickup record.',
+  '- Always call it an approximate estimate, not a licensed appraisal. Never say who caused the damage.',
 ]
