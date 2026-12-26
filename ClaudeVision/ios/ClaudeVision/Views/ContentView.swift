@@ -178,10 +178,10 @@ struct ContentView: View {
         .task {
             guard !hasRequestedPermissions else { return }
             hasRequestedPermissions = true
-            let authorized = await viewModel.speechManager.requestAuthorization()
-            if authorized {
-                await viewModel.connect()
-            }
+            // Connect even if the mic isn't allowed: typing and photos still work.
+            _ = await viewModel.speechManager.requestAuthorization()
+            await viewModel.speechManager.requestMicrophone()
+            await viewModel.connect()
         }
     }
 

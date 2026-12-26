@@ -157,8 +157,8 @@ class SessionViewModel: ObservableObject {
                 } else if status == "connected" {
                     self.state = .idle
                     self.errorMessage = nil
-                    try? AudioSessionManager.shared.configureForVoiceChat()
                     self.startActiveFrameSource()
+                    if !self.isMicOff { self.startListening() }
                 }
             }
         }
@@ -258,6 +258,7 @@ class SessionViewModel: ObservableObject {
     private func switchFrameSource() {
         cameraManager.stop()
         rayBanManager.stop()
+        AudioSessionManager.shared.usesGlasses = activeFrameSource == .rayBan
 
         if activeFrameSource == .rayBan {
             // Reconfigure audio session for Bluetooth, then route mic
@@ -269,11 +270,13 @@ class SessionViewModel: ObservableObject {
                     AudioSessionManager.shared.routeToBluetoothMicIfAvailable()
                 }
             }
-            if isConnected && !speechManager.isListening {
+            if isConnected && !isMicOff && !speechManager.isListening {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                     self?.startListening()
                 }
             }
+        } else if isConnected, !isMicOff, state == .listening || state == .idle {
+            startListening() // on the iPhone's mic
         }
         startActiveFrameSource()
     }
@@ -309,8 +312,12 @@ class SessionViewModel: ObservableObject {
 
     // MARK: - Voice
 
+    /// The user turned the mic off, so don't turn it on again by itself.
+    private var isMicOff = false
+
     func toggleListening() {
         micRetryTask?.cancel()
+        isMicOff = state != .thinking && speechManager.isListening
         if state == .thinking {
             // Stop waiting for the reply and take a new question.
             isProcessing = false
@@ -326,6 +333,12 @@ class SessionViewModel: ObservableObject {
     func startListening() {
         micRetryTask?.cancel()
         micRetryTask = nil
+        guard speechManager.isAllowed else {
+            speechManager.stopListening()
+            state = .idle
+            errorMessage = "The mic isn't allowed. On your iPhone, open Settings, then VisionClaude, and turn on Microphone and Speech Recognition."
+            return
+        }
         guard let error = tryStartListening() else { return }
 
         // iOS won't start the mic while another app is on screen, and it can fail for a moment while

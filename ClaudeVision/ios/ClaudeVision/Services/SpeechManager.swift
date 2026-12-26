@@ -218,6 +218,15 @@ class SpeechManager: NSObject, ObservableObject {
     override init() {
         super.init()
         appleSynthesizer.delegate = self
+
+        // The engine stops by itself when the audio route changes, such as when Bluetooth connects.
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isListening, !self.audioEngine.isRunning else { return }
+                self.stopListening()
+                self.onListeningEnded?()
+            }
+        }
     }
 
     // MARK: - Configuration
@@ -259,6 +268,15 @@ class SpeechManager: NSObject, ObservableObject {
             }
         }
         return status == .authorized
+    }
+
+    func requestMicrophone() async {
+        _ = await AVAudioApplication.requestRecordPermission()
+    }
+
+    /// Without the microphone permission, the mic seems to work but hears only silence.
+    var isAllowed: Bool {
+        AVAudioApplication.shared.recordPermission != .denied && SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
     // MARK: - STT (Apple Speech — on-device)
