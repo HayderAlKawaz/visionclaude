@@ -190,7 +190,7 @@ struct ContentView: View {
     @ViewBuilder
     private var cameraLayer: some View {
         if viewModel.activeFrameSource == .iPhone {
-            CameraPreviewView(session: viewModel.cameraManager.captureSession)
+            CameraPreviewView(camera: viewModel.cameraManager)
         } else {
             ZStack {
                 RayBanVideoView(rayBanManager: viewModel.rayBanManager)
@@ -538,6 +538,10 @@ struct ContentView: View {
                 .accessibilityLabel("Go to another step")
             }
 
+            if viewModel.activeFrameSource == .iPhone {
+                InspectionCameraControls(camera: viewModel.cameraManager, isAutoOn: $viewModel.isAutoPhotoOn)
+            }
+
             HStack(spacing: 8) {
                 if viewModel.currentInspectionStep != nil {
                     inspectionButton("Photo", icon: "camera.fill") { viewModel.takeInspectionPhoto() }
@@ -546,9 +550,12 @@ struct ContentView: View {
                 inspectionButton("Damage", icon: "exclamationmark.triangle.fill") { viewModel.takeDamagePhoto() }
                 inspectionButton("Finish", icon: "checkmark.circle.fill") { confirmFinish = true }
             }
+            .disabled(viewModel.isTakingPhoto)
+            .opacity(viewModel.isTakingPhoto ? 0.5 : 1)
         }
         .padding(12)
         .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onChange(of: confirmFinish || showSettings) { _, isCovered in viewModel.isAutoPhotoPaused = isCovered }
         .confirmationDialog("Finish this inspection?", isPresented: $confirmFinish, titleVisibility: .visible) {
             Button("Finish and make the claim package") { viewModel.finishInspection() }
             Button("Keep going", role: .cancel) {}
@@ -815,26 +822,110 @@ struct ContentView: View {
 
 // MARK: - Camera Preview (iPhone AVCaptureSession)
 
+/// Zoom and light for close-ups. Tapping the picture focuses.
+private struct InspectionCameraControls: View {
+    @ObservedObject var camera: CameraManager
+    @Binding var isAutoOn: Bool
+
+    private var advice: String? {
+        switch camera.shotAdvice {
+        case .moveToNext: "Move to the area above. The photo is automatic."
+        case .holdStill: "Hold still"
+        case .findText: "Move closer until the letters are easy to read"
+        case .glare: "Glare. Move a little to one side."
+        case .dark: "Too dark. Turn on the light or move."
+        case .take: "Got it"
+        case nil: nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let advice {
+                Label(advice, systemImage: camera.shotAdvice == .take ? "checkmark.circle.fill" : "camera.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.yellow)
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
+        HStack(spacing: 8) {
+            control(isOn: isAutoOn) { isAutoOn.toggle() } label: { Text("Auto") }
+                .accessibilityLabel("Automatic photos")
+            ForEach([1, 2, 4], id: \.self) { zoom in
+                control(isOn: camera.zoom == CGFloat(zoom)) { camera.setZoom(CGFloat(zoom)) } label: {
+                    Text("\(zoom)x")
+                }
+                .accessibilityLabel("Zoom \(zoom) times")
+            }
+            control(isOn: camera.isLightOn) { camera.toggleLight() } label: {
+                Image(systemName: camera.isLightOn ? "flashlight.on.fill" : "flashlight.off.fill")
+            }
+            .accessibilityLabel("Light")
+        }
+    }
+
+    private func control<Content: View>(isOn: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Content) -> some View {
+        Button(action: action) {
+            label()
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(isOn ? .black : .white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(isOn ? Color.yellow : Color.white.opacity(0.2), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 struct CameraPreviewView: UIViewRepresentable {
-    let session: AVCaptureSession
+    let camera: CameraManager
 
     func makeUIView(context: Context) -> PreviewContainerView {
         let view = PreviewContainerView()
-        view.previewLayer.session = session
+        view.previewLayer.session = camera.captureSession
         view.previewLayer.videoGravity = .resizeAspectFill
+        view.camera = camera
         return view
     }
 
     func updateUIView(_ uiView: PreviewContainerView, context: Context) {
-        uiView.previewLayer.session = session
+        uiView.previewLayer.session = camera.captureSession
     }
 
     class PreviewContainerView: UIView {
         let previewLayer = AVCaptureVideoPreviewLayer()
+        weak var camera: CameraManager?
+        private var zoomBeforePinch: CGFloat = 1
 
         override init(frame: CGRect) {
             super.init(frame: frame)
             layer.addSublayer(previewLayer)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.cancelsTouchesInView = false
+            addGestureRecognizer(tap)
+            addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
+        }
+
+        @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
+            if pinch.state == .began { zoomBeforePinch = camera?.zoom ?? 1 }
+            camera?.setZoom(zoomBeforePinch * pinch.scale)
+        }
+
+        @objc private func tapped(_ tap: UITapGestureRecognizer) {
+            let point = tap.location(in: self)
+            camera?.focus(at: previewLayer.captureDevicePointConverted(fromLayerPoint: point))
+
+            // Show where it focused.
+            let mark = UIView(frame: CGRect(x: point.x - 36, y: point.y - 36, width: 72, height: 72))
+            mark.layer.borderColor = UIColor.systemYellow.cgColor
+            mark.layer.borderWidth = 2
+            mark.layer.cornerRadius = 8
+            mark.isUserInteractionEnabled = false
+            addSubview(mark)
+            UIView.animate(withDuration: 0.3, delay: 0.7, animations: { mark.alpha = 0 }) { _ in mark.removeFromSuperview() }
         }
 
         required init?(coder: NSCoder) {

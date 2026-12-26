@@ -1,7 +1,5 @@
 /** The estimate as a PDF. The customer may see it, so staff notes are kept out. */
 
-import { readFileSync } from 'fs'
-import { join } from 'path'
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage } from 'pdf-lib'
 import {
   AREAS, costOf, describeRates, money, notChecked, shopStepsOf, totalOf, type Damage, type Inspection, type Range, type Rates,
@@ -15,7 +13,7 @@ const LINE = rgb(0.8, 0.8, 0.82)
 
 const OPERATIONS = { repair: 'Repair', replace: 'Replace', refinish: 'Repaint', inspect: 'A shop needs to look at it' }
 
-export async function estimatePdf(data: Inspection, rates: Rates, photoDir: string): Promise<Uint8Array> {
+export async function estimatePdf(data: Inspection, rates: Rates, files: Map<string, Uint8Array>): Promise<Uint8Array> {
   const doc = await PDFDocument.create()
   doc.setTitle(`Vehicle damage report ${data.plate}`)
   const regular = await doc.embedFont(StandardFonts.Helvetica)
@@ -86,7 +84,7 @@ export async function estimatePdf(data: Inspection, rates: Rates, photoDir: stri
     if (!images.has(name)) {
       let image: PDFImage | undefined
       try {
-        const bytes = readFileSync(join(photoDir, name))
+        const bytes = files.get(name)!
         image = bytes[0] === 0x89 ? await doc.embedPng(bytes) : await doc.embedJpg(bytes)
       } catch {} // the photo is still in the folder, and the page says so
       images.set(name, image)

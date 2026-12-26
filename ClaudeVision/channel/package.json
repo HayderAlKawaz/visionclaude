@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
+    "jpeg-js": "0.4.4",
     "pdf-lib": "1.17.1"
   },
   "devDependencies": {

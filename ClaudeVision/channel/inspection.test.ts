@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import jpeg from 'jpeg-js'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { PDFDocument } from 'pdf-lib'
@@ -161,6 +162,54 @@ test('photos taken while the plate is being read go to the new car, not the last
   expect(second.photos).toEqual(['plate.jpg', 'front.jpg', 'dent.jpg'])
   expect(second.areas.map((a: { area: string }) => a.area)).toEqual(['license plate', 'front'])
 })
+
+test('a rejected photo stays out of the report until it is retaken', async () => {
+  const i = make()
+  await i.start({ plate: 'ABC123' })
+  for (const name of ['blurry.jpg', 'sharp.jpg']) writeFileSync(join(inbox, name), 'x')
+  i.receive(join(inbox, 'blurry.jpg'), 'hood')
+  i.retake({ area: 'hood' })
+  const { dir } = JSON.parse(readFileSync(join(state, 'open-inspection.json'), 'utf8'))
+  const saved = () => JSON.parse(readFileSync(join(dir, 'inspection.json'), 'utf8'))
+  expect(JSON.stringify(saved())).not.toContain('blurry')
+  i.receive(join(inbox, 'sharp.jpg'), 'hood')
+  expect(JSON.stringify(saved())).toContain('sharp')
+  expect(() => i.retake({ area: 'moon' })).toThrow()
+})
+
+test('zooms in without losing detail, and packs small photos', async () => {
+  // A 3000x4000 photo with one 6-pixel dark chip near the bottom right.
+  const width = 3000, height = 4000, data = new Uint8Array(width * height * 4).fill(200)
+  for (let y = 3500; y < 3506; y++) for (let x = 2500; x < 2506; x++) data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3)
+  // Noise, so the file is as big as a real photo.
+  for (let i = 0; i < data.length; i += 4) if (data[i]) data[i] = 180 + (i * 7919 % 61)
+  writeFileSync(join(inbox, 'glass.jpg'), jpeg.encode({ width, height, data }, 85).data)
+
+  const i = make()
+  await i.start({ plate: 'ABC123' })
+  i.receive(join(inbox, 'glass.jpg'), 'windshield driver half')
+  const paths = (await i.zoom({ photo_path: join(inbox, 'glass.jpg') })).match(/\/.*\.jpg/g)!
+  expect(paths.length).toBe(6)
+  const darkest = (path: string) => {
+    const image = jpeg.decode(readFileSync(path), { useTArray: true })
+    let min = 255
+    for (let p = 1; p < image.data.length; p += 4) min = Math.min(min, image.data[p])
+    return min
+  }
+  expect(paths.map(p => darkest(p) < 60)).toEqual([false, false, false, false, false, true])
+  const region = (await i.zoom({ photo_path: 'glass.jpg', region: { left: 0.8, top: 0.85, width: 0.1, height: 0.1 } })).match(/\/.*\.jpg/)![0]
+  expect(jpeg.decode(readFileSync(region)).width).toBe(301)
+  await expect(i.zoom({ photo_path: 'glass.jpg', region: { left: 2, top: 0, width: 1, height: 1 } })).rejects.toThrow('region')
+
+  i.addDamage({ ...scratch, photo_paths: [paths[5]] })
+  await i.finish(done)
+  const dir = i.lastFolder!
+  expect(jpeg.decode(readFileSync(join(dir, 'photos', 'glass.jpg'))).width).toBe(3000)
+  expect(Bun.spawnSync(['unzip', '-o', '-q', join(dir, 'ABC123 claim package.zip'), '-d', join(state, 'zip')]).exitCode).toBe(0)
+  expect(jpeg.decode(readFileSync(join(state, 'zip', 'photos', 'glass.jpg'))).height).toBe(1600)
+  expect(readdirSync(inbox)).toEqual([])
+  expect(readdirSync(dir)).not.toContain('.package')
+}, 30_000)
 
 test('resumes after a restart, but not the next day', async () => {
   await make().start({ plate: 'ABC123' })

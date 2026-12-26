@@ -262,6 +262,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
       case 'start_inspection': return textResult(await inspections.start(args))
       case 'record_details': return textResult(inspections.recordDetails(args))
+      case 'retake_photo': {
+        const area = inspections.retake(args)
+        broadcast({ type: 'status', status: `retake:${area}` })
+        return textResult(`The app is back at "${area}".`)
+      }
+      case 'zoom_photo': return textResult(await inspections.zoom(args))
       case 'conversation_notes': return textResult(inspections.setConversation(args))
       case 'stay_quiet':
         // Without this the app would keep showing that Claude is thinking.

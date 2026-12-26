@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'fs'
 import { basename, dirname, join } from 'path'
+import type { Region } from './photos'
 
 export type Range = { low: number; high: number }
 export type Rates = {
@@ -69,8 +70,9 @@ export type Inspection = {
 
 /** In walking order: once around the car, then inside. The app's InspectionStep has the same names. */
 export const AREAS = [
-  'license plate', 'front', 'hood', 'windshield', 'driver front fender', 'driver front wheel', 'driver front door', 'driver rear door',
-  'driver rear quarter panel', 'driver rear wheel', 'rear', 'trunk lid', 'passenger rear quarter panel', 'passenger rear wheel',
+  'license plate', 'front', 'hood', 'front bumper and lights', 'windshield', 'windshield driver half', 'windshield passenger half',
+  'driver front fender', 'driver front wheel', 'driver front door', 'driver rear door',
+  'driver rear quarter panel', 'driver rear wheel', 'rear', 'rear bumper and lights', 'rear window', 'trunk lid', 'passenger rear quarter panel', 'passenger rear wheel',
   'passenger rear door', 'passenger front door', 'passenger front fender', 'passenger front wheel', 'roof', 'VIN', 'dashboard',
   'front seats', 'back seats', 'cargo area',
 ] as const
@@ -368,6 +370,18 @@ export class Inspections {
     this.save()
   }
 
+  /** Leaves a bad photo out of the report, so the area counts as missing until a better one comes. */
+  retake(args: Args): Area {
+    const { data } = this.open()
+    const area = oneOf(args.area, AREAS, 'area')
+    const bad = data.areas.filter(a => a.area === area).flatMap(a => a.photo ?? [])
+    const inUse = new Set(data.damages.flatMap(d => d.photos))
+    data.areas = data.areas.filter(a => a.area !== area)
+    data.photos = data.photos.filter(p => !bad.includes(p) || inUse.has(p))
+    this.save()
+    return area
+  }
+
   /** Photos of each part of the car, and what's written on it: VIN, mileage, fuel, warning lights. */
   recordDetails(args: Args): string {
     const { data } = this.open()
@@ -522,21 +536,28 @@ export class Inspections {
 
     // Loaded only now, so a missing package can't stop the whole server from starting.
     let pdf: Uint8Array
+    const small = new Map<string, Uint8Array>()
     try {
       const { estimatePdf } = await import('./inspection-pdf')
-      pdf = await estimatePdf(data, rates, join(dir, 'photos'))
+      const { smallCopy } = await import('./photos')
+      for (const name of data.photos) {
+        small.set(name, smallCopy(readFileSync(join(dir, 'photos', name))))
+        await new Promise(resolve => setTimeout(resolve)) // let the phone's messages through
+      }
+      pdf = await estimatePdf(data, rates, small)
     } catch (err) {
       throw new Error(`The PDF couldn't be made: ${err instanceof Error ? err.message : err}. Everything else is saved in ${dir} and the inspection is still open. If a package is missing, run "bun install" in ${import.meta.dir}, then finish again.`)
     }
     writeFileSync(join(dir, 'Claim report.pdf'), pdf, { mode: 0o600 })
     this.write(join(dir, 'Staff notes.txt'), staffNotes(data, rates))
-    const zipped = this.zip(dir, data.plate)
+    const zipped = this.zip(dir, data.plate, small)
     data.finished_at = this.now().toISOString()
     data.rates = rates
     this.save()
     this.current = undefined
     this.lastFolder = dir
     rmSync(this.openFile, { force: true })
+    this.clearInbox(data.photos)
 
     return [
       `Saved in ${dir}: Claim report.pdf, ${data.photos.length} photos${existsSync(join(dir, 'Conversation.txt')) ? ', Conversation.txt' : ''}, and Staff notes.txt.`,
@@ -547,15 +568,50 @@ export class Inspections {
     ].join('\n')
   }
 
-  /** One file to attach for the claims department. Returns its name. */
-  private zip(dir: string, plate: string): string | undefined {
+  /** The full-size photos are in the folder now, so don't keep a second set. */
+  private clearInbox(photos: string[]) {
+    for (const name of existsSync(this.places.inbox) ? readdirSync(this.places.inbox) : []) {
+      if (photos.includes(name) || photos.some(p => name.startsWith(`zoom-${p}-`))) rmSync(join(this.places.inbox, name), { force: true })
+    }
+  }
+
+  /** One file to attach for the claims department, with photos small enough to email. Returns its name. */
+  private zip(dir: string, plate: string, photos: Map<string, Uint8Array>): string | undefined {
     const name = `${plate} claim package.zip`
-    const files = ['Claim report.pdf', 'Conversation.txt', 'photos'].filter(f => existsSync(join(dir, f)))
-    rmSync(join(dir, name), { force: true })
-    const { status } = spawnSync('zip', ['-q', '-r', name, ...files], { cwd: dir })
-    if (status !== 0) return undefined
-    chmodSync(join(dir, name), 0o600)
-    return name
+    const staging = join(dir, '.package')
+    try {
+      mkdirSync(join(staging, 'photos'), { recursive: true, mode: 0o700 })
+      for (const [photo, file] of photos) writeFileSync(join(staging, 'photos', photo), file)
+      for (const file of ['Claim report.pdf', 'Conversation.txt']) {
+        if (existsSync(join(dir, file))) copyFileSync(join(dir, file), join(staging, file))
+      }
+      rmSync(join(dir, name), { force: true })
+      if (spawnSync('zip', ['-q', '-r', join(dir, name), '.'], { cwd: staging }).status !== 0) return undefined
+      chmodSync(join(dir, name), 0o600)
+      return name
+    } finally {
+      rmSync(staging, { recursive: true, force: true })
+    }
+  }
+
+  /** Cuts a photo into full-detail pieces, because a whole photo is shrunk before Claude sees it. */
+  async zoom(args: Args): Promise<string> {
+    const name = basename(text(args.photo_path, 'photo_path', true))
+    const path = [join(this.places.inbox, name), ...(this.current ? [join(this.current.dir, 'photos', name)] : [])].find(existsSync)
+    if (!path) throw new Error(`No photo named ${name}. Use the file_path from the message.`)
+    let region: Region | undefined
+    if (args.region) {
+      const { left, top, width, height } = args.region as Record<string, unknown>
+      region = { left: Number(left), top: Number(top), width: Number(width), height: Number(height) }
+      if (Object.values(region).some(n => !(n >= 0 && n <= 1)) || !region.width || !region.height) throw new Error('region needs left, top, width and height, each from 0 to 1')
+    }
+    const { pieces } = await import('./photos')
+    const saved = pieces(readFileSync(path), region).map(({ place, file }) => {
+      const out = join(this.places.inbox, `zoom-${name}-${place.replace(' ', '-')}${region ? `-${this.now().getTime()}` : ''}.jpg`)
+      writeFileSync(out, file, { mode: 0o600 })
+      return `${place}: ${out}`
+    })
+    return `Read each of these:\n${saved.join('\n')}\nTo keep one as proof of damage, pass its path in photo_paths.`
   }
 
   private copyToCloud(dir: string, plate: string): string {
@@ -652,6 +708,28 @@ export const INSPECTION_TOOLS = [
     },
   },
   {
+    name: 'retake_photo',
+    description: "Reject the photo of an area because it is blurry, too dark, has glare over what matters, or shows the wrong part. The app goes back to that step. Tell the user in a few words what to change.",
+    inputSchema: { type: 'object', properties: { area: { type: 'string', enum: [...AREAS] } }, required: ['area'] },
+  },
+  {
+    name: 'zoom_photo',
+    description: 'Cut a photo into overlapping full-detail pieces, or cut out one region, and return their paths to Read. Whole photos are shrunk before you see them, so small chips and scratches only show here.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        photo_path: string('file_path of the photo'),
+        region: {
+          type: 'object',
+          description: 'Leave out for the whole photo in pieces. Otherwise the part to cut out, as fractions of the photo from 0 to 1.',
+          properties: { left: { type: 'number' }, top: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } },
+          required: ['left', 'top', 'width', 'height'],
+        },
+      },
+      required: ['photo_path'],
+    },
+  },
+  {
     name: 'conversation_notes',
     description: 'Record whether the people present, customer or employee, agreed to have the conversation written down. Until this is called with agreed true, nothing said is saved in the folder. Call with agreed false if they refuse or later change their mind.',
     inputSchema: {
@@ -741,8 +819,15 @@ export const INSPECTION_TOOLS = [
 export const INSPECTION_INSTRUCTIONS = [
   'CAR INSPECTIONS (when the user wants to check a car, or is in Car Inspection mode):',
   '- The app guides the user around the car, one area at a time. "Inspection photo: hood." is a photo of that area, and "Damage photo: hood." is a close-up. The server has already saved both.',
+  '- When the user says to start the inspection, the app opens the guide by itself. Reply only: "Point at the license plate." Call start_inspection once you have read a plate.',
   '- For "Inspection photo: license plate.", read the plate and call start_inspection. Say the plate back. If any character is unclear, ask first: the folder is named after it.',
   '- For every other area, call record_details with the area, that file_path and its condition, plus the VIN, mileage, fuel or warning lights if visible. If the photo is good and shows no damage, call stay_quiet so the user can keep walking: the app already shows the next step. Speak up if the photo is blurred, dark or shows something else.',
+  '- Look closely before calling an area clean. Use zoom_photo without a region on every "windshield driver half", "windshield passenger half", wheel and damage photo, and with a region on anything that looks off elsewhere. Read every piece.',
+  '- The app takes these photos by itself when the picture is steady and well lit, but it cannot tell what is in them. If a photo is blurry, too dark, hidden by glare or shows the wrong part, call retake_photo and say what to change. After two retakes of the same area, accept the best and say what could not be checked.',
+  '- For every damage, use zoom_photo with a region around it and put that close-up first in photo_paths, then the whole photo.',
+  '- Glass: chips, bullseyes, star breaks, cracks, pits and wiper scratches. Say whether it is in front of the driver or at the edge, since those usually mean a new windshield. Price a small chip repair as other, and a replacement as parts, with mechanical_hours for camera calibration if the car has one behind the mirror.',
+  '- Panels: scratches, dents, creases, paint chips, scuffs, rust, color mismatch, uneven gaps, and loose or missing trim. Bent reflections reveal dents. Lights: cracks, haze and moisture. Wheels: curb rash, bent rims, tire cuts, bulges and low tread. Inside: stains, burns, tears, broken or missing parts, and warning lights.',
+  '- Glare, bugs, water drops and dirt look like chips. When unsure, ask the user to wipe the spot and take a close-up from another angle. Never promise that every flaw was found.',
   '- If the user has no guide on screen, such as when they use the glasses and speak, tell them the next area yourself in a few words. Then save the photo by passing its file_path.',
   '- For damage, inside or outside, call add_damage with that file_path, then say the damage and its cost range in one sentence, and ask for a close-up if you need one. Do not wait to be asked for a price.',
   '- One item per damage. If a photo shows the same damage again, correct that item with its id instead of adding another.',

@@ -73,6 +73,7 @@ class SessionViewModel: ObservableObject {
         setupBindings()
         setupBridgeCallbacks()
         setupCodeDetection()
+        setupAutoPhoto()
         rayBanManager.startMonitoringRegistration()
         speechManager.configureElevenLabs(
             apiKey: config.elevenLabsAPIKey,
@@ -142,7 +143,9 @@ class SessionViewModel: ObservableObject {
         bridge.onStatus = { [weak self] status in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if status == "listening" {
+                if status.hasPrefix("retake:") {
+                    self.retake(area: String(status.dropFirst("retake:".count)))
+                } else if status == "listening" {
                     // Claude has nothing to say, so stop waiting for a reply.
                     self.isProcessing = false
                     guard self.state == .thinking else { return }
@@ -440,12 +443,17 @@ class SessionViewModel: ObservableObject {
         await handleUserSpeech(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func handleUserSpeech(_ text: String) async {
+    private func handleUserSpeech(_ text: String, photo: Data? = nil) async {
         // Claude Code takes follow-ups while it's thinking. The gateway answers one at a time.
         guard !isProcessing || bridge.mode == .channel else { return }
         if state == .listening, InterruptionFilter.isOnlyStop(text) {
             startListening()
             return
+        }
+        if photo == nil, InspectionCommand.isStart(text) {
+            // Back to the license plate, which opens a new folder.
+            inspectionStep = 0
+            modeManager.setActiveMode(.carInspection)
         }
         speechManager.stopSpeaking()
         isProcessing = true
@@ -464,7 +472,10 @@ class SessionViewModel: ObservableObject {
         // Use the attached photo if there is one, otherwise the latest frame
         var image: Data?
         let source: String
-        if let photo = attachedPhoto {
+        if let photo {
+            image = photo
+            source = "iphone"
+        } else if let photo = attachedPhoto {
             attachedPhoto = nil
             image = photo.jpegData(compressionQuality: 0.85)
             source = "iphone"
@@ -533,10 +544,58 @@ class SessionViewModel: ObservableObject {
     // MARK: - Car Inspection
 
     /// The next photo to take. Past the last step, the walk around the car is done.
-    @Published var inspectionStep = 0
+    @Published var inspectionStep = UserDefaults.standard.integer(forKey: "VisionClaude_InspectionStep") {
+        didSet {
+            // Keeps the place if the app closes halfway around the car.
+            UserDefaults.standard.set(inspectionStep, forKey: "VisionClaude_InspectionStep")
+            if inspectionStep != oldValue { cameraManager.setZoom(currentInspectionStep?.zoom ?? 1) }
+            updateAutoPhoto()
+        }
+    }
+    /// Takes each photo by itself when the picture is steady, sharp and well lit.
+    @Published var isAutoPhotoOn = true {
+        didSet { updateAutoPhoto() }
+    }
+    /// Set while something covers the camera.
+    var isAutoPhotoPaused = false {
+        didSet { if isAutoPhotoPaused != oldValue { updateAutoPhoto() } }
+    }
+    @Published private(set) var isTakingPhoto = false
 
     var currentInspectionStep: InspectionStep? {
         InspectionStep.all.indices.contains(inspectionStep) ? InspectionStep.all[inspectionStep] : nil
+    }
+
+    private func setupAutoPhoto() {
+        cameraManager.onBestShot = { [weak self] in
+            guard let self, self.isConnected, !self.isTakingPhoto, self.attachedPhoto == nil else {
+                self?.updateAutoPhoto()
+                return
+            }
+            self.takeInspectionPhoto()
+        }
+        modeManager.$activeMode
+            .map { $0 == .carInspection }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] inspecting in
+                guard let self else { return }
+                self.cameraManager.setZoom(inspecting ? self.currentInspectionStep?.zoom ?? 1 : 1)
+                self.updateAutoPhoto()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func updateAutoPhoto() {
+        let step = isAutoPhotoOn && !isAutoPhotoPaused && isInspectingCar ? currentInspectionStep : nil
+        cameraManager.waitForShot(step?.shot, mustMoveFirst: inspectionStep > 0)
+    }
+
+    /// Claude looked at a photo and it isn't good enough.
+    private func retake(area: String) {
+        guard isInspectingCar, let index = InspectionStep.all.firstIndex(where: { $0.area == area }) else { return }
+        inspectionStep = index
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 
     private var hasPhotoToSend: Bool {
@@ -546,16 +605,28 @@ class SessionViewModel: ObservableObject {
 
     /// The server reads these messages, so keep their wording the same as in server.ts.
     func takeInspectionPhoto() {
-        guard let step = currentInspectionStep, checkReadyForPhoto() else { return }
-        inspectionStep += 1
-        Task { await sendText("Inspection photo: \(step.area).") }
+        guard let step = currentInspectionStep else { return }
+        sendInspectionPhoto("Inspection photo: \(step.area).") { [weak self] in self?.inspectionStep += 1 }
     }
 
     func takeDamagePhoto() {
-        guard checkReadyForPhoto() else { return }
         // The step moves on after its photo, so damage is usually on the one just taken.
         let area = InspectionStep.all[min(max(inspectionStep - 1, 0), InspectionStep.all.count - 1)].area
-        Task { await sendText("Damage photo: near the \(area). Record it with an approximate cost.") }
+        sendInspectionPhoto("Damage photo: near the \(area). Record it with an approximate cost.")
+    }
+
+    private func sendInspectionPhoto(_ message: String, onTaken: @escaping () -> Void = {}) {
+        guard !isTakingPhoto, checkReadyForPhoto() else { return }
+        isTakingPhoto = true
+        Task {
+            // The glasses and photos already attached go through as they are.
+            var photo: Data?
+            if attachedPhoto == nil, activeFrameSource == .iPhone { photo = await cameraManager.takePhoto() }
+            isTakingPhoto = false
+            onTaken()
+            updateAutoPhoto()
+            await handleUserSpeech(message, photo: photo)
+        }
     }
 
     func finishInspection() {

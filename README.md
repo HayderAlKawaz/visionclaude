@@ -131,7 +131,8 @@ Point your camera at something and say *"What am I looking at?"* — Claude desc
 - Configurable from the web dashboard or iOS app settings
 
 ### Car Inspection
-- Pick **Car Inspection** in the app: it guides you through 24 photos, starting with the license plate
+- Say **"start the inspection"** or pick **Car Inspection** in the app: it guides you through 29 full-resolution photos, with zoom, light and tap to focus, starting with the license plate
+- With the iPhone camera, photos are taken automatically when the picture is steady and well lit. Turn **Auto** off to take them yourself
 - Each car gets a folder in `Downloads`, named after its plate, holding the photos, a PDF report with an approximate repair cost, and a zip for the claims department. It is copied to iCloud Drive if that's on
 - Estimates use San Diego rates and sales tax. Tell Claude your own shop's rates to replace them
 - Conversation notes (text, not audio) are kept only after everyone present has agreed

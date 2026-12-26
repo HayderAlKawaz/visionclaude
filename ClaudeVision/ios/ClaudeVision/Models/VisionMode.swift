@@ -1,17 +1,43 @@
 import SwiftUI
 
+/// "Start the inspection", said from any mode.
+enum InspectionCommand {
+    static func isStart(_ text: String) -> Bool {
+        let said = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        // A question or a long sentence is about inspections, not a command to start one.
+        guard said.split(separator: " ").count <= 9,
+              said.range(of: #"\b(don't|do not|not|how|when|why|did|before|after|if)\b"#, options: .regularExpression) == nil else { return false }
+        let commands = [
+            #"\b(start|begin|activate)\s+((the|a|an|my|new|another|car|vehicle)\s+)*inspection\b"#,
+            #"(ابدأ|ابدا|ابدئي|ابدي|نبدأ|نبدا)\s+(ال)?فحص"#,
+        ]
+        return commands.contains { said.range(of: $0, options: .regularExpression) != nil }
+    }
+}
+
 /// One photo in the guided walk around a car. The channel server's AREAS has the same names.
 struct InspectionStep: Equatable {
     let area: String
     let hint: String
+    var zoom: CGFloat = 1
 
     var title: String { area.prefix(1).uppercased() + area.dropFirst() }
 
+    var shot: ShotRequest {
+        ShotRequest(
+            text: area == "license plate" ? .plate : area == "VIN" ? .vin : nil,
+            allowsLight: !area.contains("windshield") && !area.contains("window") && area != "VIN" && area != "license plate"
+        )
+    }
+
     static let all: [InspectionStep] = [
-        InspectionStep(area: "license plate", hint: "Fill the screen with the license plate."),
+        InspectionStep(area: "license plate", hint: "Fill the screen with the license plate.", zoom: 2),
         InspectionStep(area: "front", hint: "Stand back and show the whole front and bumper."),
         InspectionStep(area: "hood", hint: "Show the whole hood from the front corner."),
-        InspectionStep(area: "windshield", hint: "Show the whole windshield. Look for chips and cracks."),
+        InspectionStep(area: "front bumper and lights", hint: "Move in close. Show the bumper and both headlights."),
+        InspectionStep(area: "windshield", hint: "Show the whole windshield, from an angle without glare."),
+        InspectionStep(area: "windshield driver half", hint: "About 3 feet away. Tap the glass to focus. Chips show best from an angle.", zoom: 2),
+        InspectionStep(area: "windshield passenger half", hint: "About 3 feet away. Tap the glass to focus.", zoom: 2),
         InspectionStep(area: "driver front fender", hint: "Show the panel above the driver's front wheel."),
         InspectionStep(area: "driver front wheel", hint: "Show the rim and the tire."),
         InspectionStep(area: "driver front door", hint: "Show the whole door and its mirror."),
@@ -19,6 +45,8 @@ struct InspectionStep: Equatable {
         InspectionStep(area: "driver rear quarter panel", hint: "Show the panel above the driver's rear wheel."),
         InspectionStep(area: "driver rear wheel", hint: "Show the rim and the tire."),
         InspectionStep(area: "rear", hint: "Stand back and show the whole back and bumper."),
+        InspectionStep(area: "rear bumper and lights", hint: "Move in close. Show the bumper and both tail lights."),
+        InspectionStep(area: "rear window", hint: "Show all the glass."),
         InspectionStep(area: "trunk lid", hint: "Show the trunk or liftgate, closed."),
         InspectionStep(area: "passenger rear quarter panel", hint: "Show the panel above the passenger's rear wheel."),
         InspectionStep(area: "passenger rear wheel", hint: "Show the rim and the tire."),
@@ -27,7 +55,7 @@ struct InspectionStep: Equatable {
         InspectionStep(area: "passenger front fender", hint: "Show the panel above the passenger's front wheel."),
         InspectionStep(area: "passenger front wheel", hint: "Show the rim and the tire."),
         InspectionStep(area: "roof", hint: "Hold the phone up high to show the roof."),
-        InspectionStep(area: "VIN", hint: "Look low on the windshield, or on the driver's door frame."),
+        InspectionStep(area: "VIN", hint: "Look low on the windshield, or on the driver's door frame.", zoom: 2),
         InspectionStep(area: "dashboard", hint: "Engine on. Show the mileage, fuel and warning lights."),
         InspectionStep(area: "front seats", hint: "Show both front seats and the floor."),
         InspectionStep(area: "back seats", hint: "Show the back seats and the floor."),
