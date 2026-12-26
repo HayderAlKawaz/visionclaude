@@ -24,7 +24,7 @@
 <p align="center">
 <img src="https://img.shields.io/badge/Channel_Mode-Claude_Code_Direct-FF9500?style=flat-square&logo=anthropic&logoColor=white" />
 <img src="https://img.shields.io/badge/iPhone-1080p_@_30fps-FF9500?style=flat-square&logo=apple&logoColor=white" />
-<img src="https://img.shields.io/badge/Ray--Ban_Meta-720p_@_30fps-FF9500?style=flat-square&logo=meta&logoColor=white" />
+<img src="https://img.shields.io/badge/Ray--Ban_Meta-504x896_@_15fps-FF9500?style=flat-square&logo=meta&logoColor=white" />
 <img src="https://img.shields.io/badge/TTS-ElevenLabs_Flash-FF9500?style=flat-square" />
 </p>
 
@@ -48,8 +48,8 @@ iPhone/Glasses  ──→  Channel Plugin  ──→  Claude Code (Opus)
 | macOS 13+ | You probably have this |
 | Node.js 18+ | `brew install node` |
 | Bun | `curl -fsSL https://bun.sh/install \| bash` |
-| Xcode 15+ | Mac App Store |
-| iPhone (iOS 17+) | Physical device, USB cable |
+| Xcode 26.4+ | Mac App Store |
+| iPhone (iOS 17.2+) | Physical device, USB cable |
 | Claude Code CLI | `npm install -g @anthropic-ai/claude-code` |
 
 ### Step 1: Clone and Setup
@@ -119,7 +119,7 @@ Point your camera at something and say *"What am I looking at?"* — Claude desc
 
 ### Vision
 - **iPhone camera** — 1920x1080 (1080p) @ 30fps, continuous autofocus
-- **Meta Ray-Ban glasses** — 1280x720 (720p) @ 30fps via DAT SDK
+- **Meta Ray-Ban glasses** — 504x896 @ 15fps via DAT SDK 1.2
 - High-performance `CADisplayLink` renderer (smooth video, not snapshots)
 - 85% JPEG quality for accurate text/brand/object identification
 
@@ -229,13 +229,15 @@ Restart the gateway after changes: `lsof -ti:18790 | xargs kill -9 && npm start`
 ## Meta Ray-Ban Glasses
 
 1. Install **Meta AI** app → pair glasses via Bluetooth
-2. **Developer Mode**: Meta AI → Settings → your glasses → Developer Mode → ON
+2. **Developer Mode**: Meta AI → Settings → your glasses → Developer Mode → ON (firmware updates turn it off again)
 3. Restart glasses (hold button 15s to power off, press to power on)
-4. Register at [developers.meta.com](https://developers.meta.com): Create app → Wearables → iOS config (Team ID + Bundle ID `com.claudevision.app`) → create version → assign to release channel
+4. Leave `META_APP_ID` and `CLIENT_TOKEN` empty in `ClaudeVision/ios/project.yml`; Developer Mode needs no Meta app registration. To share builds through a release channel, register at the [Wearables Developer Center](https://wearables.developer.meta.com/) and set both.
 5. In VisionClaude: Settings → **Connect Glasses via Meta AI** → Approve
 6. Switch camera source to **Meta Ray-Ban**
 
-The DAT SDK is included via SPM from [facebook/meta-wearables-dat-ios](https://github.com/facebook/meta-wearables-dat-ios).
+**How video reaches the phone:** VisionClaude streams over Bluetooth Classic. The SDK's default is to join the glasses' own Wi-Fi hotspot, which would disconnect the phone from your Mac. Apple doesn't allow the Bluetooth Classic entries on the App Store, so this build is for Developer Mode and release channels only.
+
+The DAT SDK is included via SPM from [meta/meta-wearables-dat-ios](https://github.com/meta/meta-wearables-dat-ios).
 
 By using the Wearables Device Access Toolkit, you agree to the [Meta Wearables Developer Terms](https://wearables.developer.meta.com/terms) and [Acceptable Use Policy](https://wearables.developer.meta.com/acceptable-use-policy).
 

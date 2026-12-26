@@ -837,11 +837,11 @@ struct RayBanInstructionsView: View {
 
                     sectionHeader("Troubleshooting", icon: "questionmark.circle")
                     bulletPoint("No device found: Make sure glasses are powered on with hinges open")
-                    bulletPoint("Stream won't start: Check Developer Mode is ON in Meta AI app")
+                    bulletPoint("Stream won't start: Check Developer Mode is ON in Meta AI app (firmware updates turn it off)")
                     bulletPoint("Glasses need update: Open Meta AI app and follow update prompts")
                     bulletPoint("Connection lost: Close and reopen VisionClaude, or restart glasses")
                     linkButton("DAT Developer Docs", url: "https://wearables.developer.meta.com/docs/develop/")
-                    linkButton("Community Forum", url: "https://github.com/facebook/meta-wearables-dat-ios/discussions")
+                    linkButton("Community Forum", url: "https://github.com/meta/meta-wearables-dat-ios/discussions")
 
                     Spacer(minLength: 40)
                 }
