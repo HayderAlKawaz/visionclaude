@@ -248,6 +248,17 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 // Connect MCP over stdio
 await mcp.connect(new StdioServerTransport())
 
+// Exit with the Claude Code session that started us. The SDK transport ignores stdin closing, so
+// the HTTP server would otherwise live on, hold the port, and take the phone's messages while the
+// next session's server fails to start.
+function shutdown() {
+  log('Claude Code session ended, shutting down')
+  process.exit(0)
+}
+process.stdin.on('end', shutdown)
+process.stdin.on('close', shutdown)
+process.on('SIGHUP', shutdown)
+
 // ── Deliver messages from iOS to Claude ─────────────────────────────────────
 function deliver(
   id: string,
